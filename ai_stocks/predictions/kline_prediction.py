@@ -49,7 +49,6 @@ class KlinePrediction(BasePrediction):
         file = f'{path}/kline-{key}.pth'
         if not os.path.exists(path):
             os.makedirs(path)
-
         super().__init__(
             loader = loader, 
             model= model, 

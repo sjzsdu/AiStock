@@ -149,3 +149,6 @@ class BasePrediction(ABC):
         plt.ylabel('Value')
         plt.legend()
         plt.show()
+        
+    def module_file(self):
+        return self.file

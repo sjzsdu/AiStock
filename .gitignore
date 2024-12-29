@@ -10,3 +10,5 @@ app_dict.json
 market
 .ipynb_checkpoints
 data
+.DS_Store
+nohup.out

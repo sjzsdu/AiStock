@@ -79,3 +79,6 @@ class BaseStocks(ABC):
             res[symbol] = out
         return res
     
+    def module_file(self): 
+        return self.stocks[list(self.stocks.keys())[0]].module_file()
+    
