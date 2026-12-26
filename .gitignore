@@ -12,3 +12,6 @@ market
 data
 .DS_Store
 nohup.out
+.venv/
+*.pth.tmp
+*.json.tmp

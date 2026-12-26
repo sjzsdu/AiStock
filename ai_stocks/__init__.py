@@ -1,28 +1,40 @@
-from .stock_handler import StockHandler
-from .stock_data_handler import StockDataHandler
+"""AiStock 公开 API 门面。
+
+依赖方向：handlers / datas / moduls / predictions / predictors，禁止下层反向导入本模块。
+"""
+
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from .config import DATE_FORMAT, DEFAULT_DATA_DIR
+from .utils import gpu_info, is_a_share, generate_short_md5, set_seed
+from .handlers import StockHandler, StockDataHandler
+from .predictions import StockPrediction, PricePrediction, OperatePrediction, KlinePrediction
 from .stock_info import StockInfo
-from .config import *
+from .base_stocks import BaseStocks
 from .stock_predictor import StockPredictor
 from .kline_predictor import KlinePredictor
-from .utils import gpu_info, is_a_share, generate_short_md5
 
-
-import toml
-import os
-pyproject_path = os.path.join(os.path.dirname(__file__), '..', 'pyproject.toml')
-if not os.path.exists(pyproject_path):
-    pyproject_path = os.path.join(os.path.dirname(__file__), 'pyproject.toml')
+__all__ = [
+    "DATE_FORMAT", "DEFAULT_DATA_DIR",
+    "gpu_info", "is_a_share", "generate_short_md5", "set_seed",
+    "StockHandler", "StockDataHandler",
+    "StockPrediction", "PricePrediction", "OperatePrediction", "KlinePrediction",
+    "StockInfo", "BaseStocks", "StockPredictor", "KlinePredictor",
+]
 
 try:
-    pyproject_data = toml.load(pyproject_path)
-    # 获取版本号
-    __version__ = pyproject_data['tool']['poetry']['version']
-except FileNotFoundError:
-    print(f"错误: 找不到文件 '{pyproject_path}'。")
-    __version__ = None
-except toml.TomlDecodeError:
-    print(f"错误: 文件 '{pyproject_path}' 的格式无效。")
-    __version__ = None
-except Exception as e:
-    print(f"发生意外错误: {e}")
-    __version__ = None
+    __version__ = version("ai-stocks")
+except PackageNotFoundError:
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    if pyproject_path.exists():
+        try:
+            import tomllib
+        except ImportError:  # Python 3.10
+            import toml
+            __version__ = toml.load(pyproject_path)["tool"]["poetry"]["version"]
+        else:
+            with pyproject_path.open("rb") as f:
+                __version__ = tomllib.load(f)["tool"]["poetry"]["version"]
+    else:
+        __version__ = None

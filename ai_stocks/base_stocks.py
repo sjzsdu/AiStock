@@ -1,117 +1,100 @@
+"""批量股票预测器基类：按配置隔离训练历史，支持 index 成分股筛选。"""
+
 from abc import ABC, abstractmethod
-from china_stock_data import StockMarket
-from ai_stocks.utils import is_a_share
-import json
-import os
 from datetime import datetime
+import json
+from pathlib import Path
+
+from ai_stocks.config import DEFAULT_DATA_DIR
+from ai_stocks.utils import generate_short_md5, is_a_share
+
 
 class BaseStocks(ABC):
     def __init__(self, symbols=None, index=None, start=None, limit=None, **kwargs):
+        self.data_dir = kwargs.pop("data_dir", DEFAULT_DATA_DIR)
         self.kwargs = kwargs
-        self.trained_stocks = self._load_training_history()
-        
-        # 只存储股票代码列表，而不是预测实例
-        self.symbols = []
-        if symbols is not None:
-            self.symbols = symbols
-        elif index:
+        self.symbols = list(symbols) if symbols is not None else []
+        if index:
+            from china_stock_data import StockMarket
             self.stock_market = StockMarket(index)
-            codes = self.stock_market['index_codes']
-            
-            if start is None:
-                start = 0
-            if limit is None:
-                limit = len(codes)
-
-            actual_limit = min(start + limit, len(codes))
-
-            for i in range(start, actual_limit):
-                symbol = codes[i]
+            codes = self.stock_market["index_codes"]
+            start = start or 0
+            limit = limit if limit is not None else len(codes)
+            for symbol in codes[start : min(start + limit, len(codes))]:
                 if is_a_share(symbol):
                     self.symbols.append(symbol)
+        self.trained_stocks = self._load_training_history()
+
+    def _config_key(self):
+        return generate_short_md5(json.dumps(self.kwargs, sort_keys=True, default=str, ensure_ascii=False))
 
     def _get_history_file(self):
-        # 为每个预测器类型创建单独的训练历史文件
-        predictor_name = self.__class__.__name__
-        if not os.path.exists('data/training_history'):
-            os.makedirs('data/training_history')
-        return f'data/training_history/{predictor_name}_history.json'
+        path = Path(self.data_dir) / "training_history"
+        path.mkdir(parents=True, exist_ok=True)
+        return path / f"{self.__class__.__name__}_{self._config_key()}.json"
 
     def _load_training_history(self):
         history_file = self._get_history_file()
-        if os.path.exists(history_file):
-            with open(history_file, 'r') as f:
+        if history_file.exists():
+            with history_file.open("r", encoding="utf-8") as f:
                 return json.load(f)
         return {}
 
     def _save_training_history(self):
         history_file = self._get_history_file()
-        with open(history_file, 'w') as f:
+        tmp = history_file.with_suffix(".json.tmp")
+        with tmp.open("w", encoding="utf-8") as f:
             json.dump(self.trained_stocks, f)
-    
+        tmp.replace(history_file)
+
     def train(self, **kwargs):
         res = {}
-        length = len(self.symbols)
-        
         for i, symbol in enumerate(self.symbols):
-            # 检查是否已经训练过
             if symbol in self.trained_stocks:
                 print(f"跳过已训练的股票 {symbol}, 上次训练时间: {self.trained_stocks[symbol]}")
                 continue
-                
-            # 创建预测实例
             stock = self.create_prediction_instance(symbol, **self.kwargs)
-            
-            # 训练
-            ret = stock.train(**kwargs)
-            res[symbol] = ret
-            
-            # 记录训练时间
+            res[symbol] = stock.train(**kwargs)
             self.trained_stocks[symbol] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self._save_training_history()
-            
-            # 删除预测实例释放内存
             del stock
-            
-            print(f"{symbol}训练完成", f"已完成{i+1}/{length}")
-            
+            print(f"{symbol}训练完成", f"已完成{i + 1}/{len(self.symbols)}")
         return res
 
     def evaluate(self, **kwargs):
-        percents = []
-        res = {}
+        res, metrics = {}, []
         for symbol in self.symbols:
             stock = self.create_prediction_instance(symbol, **self.kwargs)
-            percent = stock.evaluate(**kwargs)
-            print(f"{symbol}评估完成", f"准确率: {percent}")
-            res[symbol] = percent
-            percents.append(percent)
-            del stock  # 评估后释放内存
-        return res, sum(percents) / len(percents)
-            
+            metric = stock.evaluate(**kwargs)
+            res[symbol] = metric
+            metrics.append(metric)
+            print(f"{symbol}评估完成", f"指标: {metric}")
+            del stock
+        return res, (sum(metrics) / len(metrics) if metrics else 0.0)
+
     def predict(self, **kwargs):
         res = {}
         for symbol in self.symbols:
             stock = self.create_prediction_instance(symbol, **self.kwargs)
-            out = stock.predict(**kwargs)
-            res[symbol] = out
-            del stock  # 预测后释放内存
+            res[symbol] = stock.predict(**kwargs)
+            del stock
         return res
-    
-    def module_file(self): 
-        # 创建一个临时实例来获取文件路径
-        temp_stock = self.create_prediction_instance(self.symbols[0], **self.kwargs)
-        file_path = temp_stock.module_file()
-        del temp_stock
-        return file_path
-    
+
+    def module_file(self):
+        if not self.symbols:
+            raise ValueError("no symbols configured")
+        stock = self.create_prediction_instance(self.symbols[0], **self.kwargs)
+        try:
+            return stock.module_file()
+        finally:
+            del stock
+
     @abstractmethod
     def create_prediction_instance(self, symbol, **kwargs):
-        """创建预测实例，子类需要实现这个方法"""
-        pass
-    
+        """创建单只股票的预测实例。"""
+
     def train_test(self, **kwargs):
         for symbol in self.symbols:
             stock = self.create_prediction_instance(symbol, **self.kwargs)
             stock.train_test(**kwargs)
-            del stock  # 训练测试后释放内存
+            del stock

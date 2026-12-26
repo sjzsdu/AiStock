@@ -1,83 +1,58 @@
-from .base_prediction import BasePrediction
-from astock_loaders import StockKlineLoader
-from ai_stocks.moduls import KlineModule
-import os
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.optim.lr_scheduler import ReduceLROnPlateau
+
+from ai_stocks.config import DEFAULT_DATA_DIR
+from ai_stocks.moduls import KlineModule
 from ai_stocks.utils import generate_short_md5
-import numpy as np
+from .base_prediction import BasePrediction
+
 
 class KlinePrediction(BasePrediction):
-    name = 'kline'
-    
-    def __init__(self, symbol, loader_kwargs={}, model_kwargs={}, opt_kwargs={}, sch_kwargs={}, **kwargs):
+    name = "kline"
+
+    def __init__(self, symbol, loader=None, loader_kwargs=None, model_kwargs=None,
+                 opt_kwargs=None, sch_kwargs=None, **kwargs):
+        data_dir = kwargs.pop("data_dir", DEFAULT_DATA_DIR)
         self.symbol = symbol
+        loader_kwargs = dict(loader_kwargs or {})
         _loader_kwargs = {
-            'show_volume': True,
-            'figsize': (3, 3), 
-            'sequence_length': 60, 
-            'predict_length': 5,
-            'categtory_nums': (5,2,-2,-5)
+            "show_volume": True,
+            "figsize": (3, 3),
+            "sequence_length": 60,
+            "predict_length": 5,
+            "categtory_nums": (5, 2, -2, -5),
         } | loader_kwargs
-        loader = StockKlineLoader(symbol, **_loader_kwargs)
-        
-        path = 'data/kline/'
-        
-        
-        _model_kwargs = {
-            'num_classes': len(_loader_kwargs['categtory_nums']) + 1
-        } | model_kwargs
-        
+        if loader is None:
+            from astock_loaders import StockKlineLoader
+            loader = StockKlineLoader(symbol, **_loader_kwargs)
+
+        model_kwargs = dict(model_kwargs or {})
+        opt_kwargs = dict(opt_kwargs or {})
+        sch_kwargs = dict(sch_kwargs or {})
+        _model_kwargs = {"num_classes": len(_loader_kwargs["categtory_nums"]) + 1} | model_kwargs
+        _opt_kwargs = {"lr": 0.001, "weight_decay": 1e-5} | opt_kwargs
+        _sch_kwargs = {"patience": 5, "factor": 0.2} | sch_kwargs
+
         model = KlineModule(**_model_kwargs)
-        
-        criterion = nn.CrossEntropyLoss()
-        _opt_kwargs = {
-            'lr': 0.001,
-            'weight_decay': 1e-5
-        } | opt_kwargs
         optimizer = torch.optim.Adam(model.parameters(), **_opt_kwargs)
-        
-        _sch_kwargs = {
-            'patience': 5,
-            'factor': 0.2
-        } | sch_kwargs
-        
-        scheduler = ReduceLROnPlateau(optimizer, 'min', **_sch_kwargs)
-        
-        key = generate_short_md5(f'{str(_loader_kwargs)}-{str(_model_kwargs)}')
-        file = f'{path}/kline-{key}.pth'
-        if not os.path.exists(path):
-            os.makedirs(path)
-        super().__init__(
-            loader = loader, 
-            model= model, 
-            criterion = criterion, 
-            optimizer = optimizer, 
-            scheduler = scheduler, 
-            file = file, 
-            **kwargs
-        )
-        
+        scheduler = ReduceLROnPlateau(optimizer, "min", **_sch_kwargs)
+        key = generate_short_md5(f"{_loader_kwargs}-{_model_kwargs}-{_opt_kwargs}-{_sch_kwargs}")
+        file = f"{data_dir}/kline/kline-{symbol}-{key}.pth"
+        super().__init__(loader=loader, model=model, criterion=nn.CrossEntropyLoss(),
+                         optimizer=optimizer, scheduler=scheduler, file=file, **kwargs)
+
     def format_input(self, input, label):
-        input = input.unsqueeze(1)
+        if input.ndim == 3:
+            input = input.unsqueeze(1)
         return input, label
-    
-    def format_output(self, output, label):
-        output = output.squeeze(1)
-        return (output, label) 
-    
-    def evaluate_ouput(self, output, label):
-        output = torch.argmax(output, dim=1)
-        label = torch.argmax(label, dim=1)
-        correct_count = (output == label).sum().item()
-        incorrect_count = (output != label).sum().item()
-        return correct_count, incorrect_count
-    
+
+    def evaluate_output(self, output, label):
+        return self.classification_accuracy(output, label)
+
     def get_recent_data(self):
-        data = self.loader.get_recent_data()
-        return np.array([data])
-    
-    def show(self): 
+        return np.array([self.loader.get_recent_data()])
+
+    def show(self):
         raise NotImplementedError()
-    

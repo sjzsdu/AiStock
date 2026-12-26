@@ -1,4 +1,3 @@
-import torch
 import torch.nn as nn
 
 class PriceModule(nn.Module):
