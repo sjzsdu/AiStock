@@ -1,5 +1,7 @@
 """四个具体预测器的端到端离线验证（注入合成 handler/loader，不访问外网）。"""
 
+from pathlib import Path
+
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
@@ -76,3 +78,30 @@ def test_kline_prediction_end_to_end(tmp_path):
     pred.train()
     assert 0.0 <= pred.evaluate() <= 1.0
     assert pred.predict().shape == (1, 5)
+
+
+def test_base_stocks_checkpoint_lands_in_data_dir(tmp_path, monkeypatch):
+    from ai_stocks.kline_predictor import KlinePredictor
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    predictor = KlinePredictor(
+        symbols=["601688"], data_dir=tmp_path, loader=FakeKlineLoader(), epochs=1,
+    )
+    predictor.train()
+    assert 0.0 <= predictor.evaluate()[1] <= 1.0
+    assert predictor.predict()["601688"].shape == (1, 5)
+    assert list((tmp_path / "kline").glob("*.pth"))
+    assert list((tmp_path / "training_history").glob("*.json"))
+    assert not list(work.rglob("*.pth"))
+
+
+def test_offline_eval_is_reproducible(tmp_path):
+    from ai_stocks.offline_eval import run_offline_eval
+
+    first = run_offline_eval(seed=7, epochs=1, data_dir=tmp_path / "run1")
+    second = run_offline_eval(seed=7, epochs=1, data_dir=tmp_path / "run2")
+    for key in ("final_train_loss", "test_mse", "predicted_prices"):
+        assert first[key] == second[key]
+    assert Path(first["checkpoint"]).exists()

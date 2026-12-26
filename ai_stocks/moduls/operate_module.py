@@ -17,9 +17,8 @@ class OperateModule(nn.Module):
         # Dropout层
         self.dropout = nn.Dropout(dropout)
         
-        # 全连接层和Softmax，用于分类
+        # 全连接层，输出 logits（CrossEntropyLoss 内部做 log_softmax）
         self.fc = nn.Linear(hidden_size, output_size)
-        self.softmax = nn.Softmax(dim=1)
 
     def forward(self, x):
         # 输入数据通过卷积层
@@ -43,8 +42,8 @@ class OperateModule(nn.Module):
         # 将输出通过全连接层
         out = self.fc(out)
         
-        # 使用Softmax进行分类
-        return self.softmax(out)
+        # CrossEntropyLoss 期望 logits，不在此处做 softmax
+        return out
 
     def attention_pooling(self, lstm_output):
         # 简单的 attention pooling 示例

@@ -65,6 +65,17 @@ predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor
 - 检查点按 `symbol + 配置哈希` 隔离，支持 `map_location` 跨设备加载与原子写入；
 - 可通过 `data_dir=` 指定数据与 checkpoint 根目录，`set_seed()` 固定随机种子。
 
+## 可复现离线评估
+
+无需外部行情，使用确定性合成数据并固定随机种子，依次执行训练 → `evaluate()` → 预测：
+
+```bash
+python -m ai_stocks.offline_eval
+python -m ai_stocks.offline_eval --seed 42 --epochs 2 --data-dir ./data
+```
+
+输出含义：`final_train_loss` 为最后一个 epoch 的训练 MSE，`test_mse` 为按时间切分并留出 `purge_gap` 后的测试集 MSE，`predicted_prices` 为还原到真实价格区间的未来 3 个预测收盘价。相同参数与环境下重复执行结果一致；不传 `--data-dir` 时 checkpoint 写入临时目录。
+
 ## 测试
 
 ```bash
@@ -72,7 +83,7 @@ pip install pytest numpy pandas scipy torch
 pytest
 ```
 
-`tests/` 全部离线运行，注入合成行情与模型加载器，不依赖外网数据源。
+`tests/` 全部离线运行，注入合成行情与模型加载器，不依赖外网数据源；包含离线评估入口的可复现性测试。
 
 ## 免责声明
 

@@ -80,6 +80,44 @@ def test_stock_info_predict_next_day(monkeypatch):
     assert StockInfo("601688").predict_next_day() == 12.5
 
 
+def test_base_stocks_propagates_data_dir_to_all_instance_calls(tmp_path):
+    calls = []
+
+    class FakePrediction:
+        def __init__(self, symbol, **kwargs):
+            calls.append(kwargs)
+
+        def train(self, **kwargs):
+            return "trained"
+
+        def evaluate(self, **kwargs):
+            return 1.0
+
+        def predict(self, **kwargs):
+            return "predicted"
+
+        def module_file(self):
+            return str(tmp_path / "ckpt.pth")
+
+        def train_test(self, **kwargs):
+            return None
+
+    class RecordingStocks(BaseStocks):
+        def create_prediction_instance(self, symbol, **kwargs):
+            return FakePrediction(symbol, **kwargs)
+
+    stocks = RecordingStocks(symbols=["601688"], data_dir=tmp_path, epochs=1)
+    stocks.train()
+    stocks.evaluate()
+    stocks.predict()
+    assert stocks.module_file() == str(tmp_path / "ckpt.pth")
+    stocks.train_test()
+    assert len(calls) == 5
+    assert all(call["data_dir"] == tmp_path for call in calls)
+    assert stocks._get_history_file().exists()
+    assert stocks._get_history_file().parent.parent == tmp_path
+
+
 def test_base_stocks_history_key_varies_with_config(tmp_path):
     class DummyStocks(BaseStocks):
         def create_prediction_instance(self, symbol, **kwargs):
