@@ -1,7 +1,7 @@
 import numpy as np
 
 from ai_stocks.handlers import StockHandler
-from .base_dataloader import BaseDataloader
+from .base_dataloader import BaseDataloader, fit_handler_normalization
 
 
 class StockDataloader(BaseDataloader):
@@ -16,7 +16,10 @@ class StockDataloader(BaseDataloader):
         kwargs.setdefault("sequence_length", 90)
         kwargs.setdefault("horizon", 5)
         kwargs.setdefault("test_ratio", 0.2)
-        kwargs.setdefault("purge_gap", kwargs["sequence_length"])
+        fit_handler_normalization(
+            self.data_handler, kwargs["sequence_length"], kwargs["horizon"],
+            kwargs["test_ratio"], kwargs.get("purge_gap"),
+        )
         super().__init__(self.data_handler.data, self.feature_cols, self.label_cols, scale_labels=False, **kwargs)
 
     def _create_sequences(self, data):

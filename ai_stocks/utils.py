@@ -34,6 +34,40 @@ def gpu_info():
         print(f"GPU {i}: {torch.cuda.get_device_name(i)}")
 
 
+def compute_split_plan(n_rows, sequence_length, horizon, test_ratio, purge_gap=None):
+    """按时间顺序计算训练/测试边界（半开行区间），供 Handler 与 Dataloader 共用。
+
+    样本 i 的特征覆盖 [i, i + sequence_length)，标签最远到 i + sequence_length + horizon - 1。
+    要求最后训练标签行 < 首个测试特征起点 split，即 purge_gap >= sequence_length + horizon - 1。
+    train_data_end 是训练样本特征与标签实际用到的最后一行 + 1，也是归一化拟合边界。
+    """
+    min_purge_gap = sequence_length + horizon - 1
+    gap = min_purge_gap if purge_gap is None else purge_gap
+    if gap < min_purge_gap:
+        raise ValueError(
+            f"purge_gap={gap} is too small: need >= sequence_length + horizon - 1 = {min_purge_gap} "
+            "so the last training label precedes the first test feature window"
+        )
+    n_seq = n_rows - sequence_length - horizon + 1
+    if n_seq < 2:
+        raise ValueError(
+            f"data too short: {n_rows} rows for sequence_length={sequence_length}, horizon={horizon}"
+        )
+    n_test = min(max(1, int(n_seq * test_ratio)), n_seq - 1)
+    split = n_seq - n_test
+    train_end = split - gap
+    if train_end <= 0:
+        raise ValueError("not enough samples for train/test split with purge_gap")
+    return {
+        "n_seq": n_seq,
+        "n_test": n_test,
+        "split": split,
+        "train_end": train_end,
+        "train_data_end": train_end + sequence_length + horizon - 1,
+        "purge_gap": gap,
+    }
+
+
 def set_seed(seed=42):
     """固定随机种子以便实验复现。"""
     import random

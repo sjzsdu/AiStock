@@ -34,8 +34,9 @@ class BaseStockHandler(ABC):
     def handle_data(self):
         """构建 self.origin（原始合并后的 DataFrame）。"""
 
-    def _fit_normalization(self, data):
-        train_end = max(1, int(len(data) * self.train_ratio))
+    def _fit_normalization(self, data, train_end=None):
+        if train_end is None:
+            train_end = max(1, int(len(data) * self.train_ratio))
         train = data.iloc[:train_end]
         self.max_price = math.ceil(train["最高"].max())
         self.min_price = math.floor(train["最低"].min())
@@ -56,9 +57,9 @@ class BaseStockHandler(ABC):
         col_min, scale = self.other_scales[series.name]
         return (series - col_min) / scale
 
-    def format_data(self):
+    def format_data(self, train_end=None):
         data = self.origin.copy().reset_index(drop=True)
-        self._fit_normalization(data)
+        self._fit_normalization(data, train_end)
         if "股票代码" in data.columns:
             data = data.drop(["股票代码"], axis=1)
         data[self.price_cols] = data[self.price_cols].apply(self.normalize_price)

@@ -28,7 +28,7 @@ def StockDataHandlerFactory(symbol, ohlcv, chip, market):
 
 
 def test_stock_prediction_end_to_end_and_checkpoint_isolation(tmp_path):
-    loader_kwargs = {"sequence_length": 20, "horizon": 3, "test_ratio": 0.2, "purge_gap": 20, "batch_size": 8}
+    loader_kwargs = {"sequence_length": 20, "horizon": 3, "test_ratio": 0.2, "purge_gap": 22, "batch_size": 8}
     p1 = StockPrediction("601688", handler=make_stock_handler("601688"), loader_kwargs=loader_kwargs,
                          data_dir=tmp_path, epochs=1)
     p2 = StockPrediction("000001", handler=make_stock_handler("000001", seed=1), loader_kwargs=loader_kwargs,

@@ -61,14 +61,14 @@ predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor
 
 数据正确性约定：
 - 标签只依赖 `t` 时刻及之前的数据：峰谷买卖点由 trailing window 因果判定，无未来函数；
-- 归一化统计量只在训练区间拟合，训练集与测试集按时间切分并丢弃 `purge_gap` 个样本防止窗口重叠；
+- 归一化统计量只由 Dataloader 训练边界（特征与标签实际用到的行）拟合；训练集与测试集按时间切分，`purge_gap` 默认 `sequence_length + horizon - 1`，保证最后训练标签行严格早于首个测试特征行；
 - 检查点按 `symbol + 配置哈希` 隔离，支持 `map_location` 跨设备加载与原子写入；
 - 可通过 `data_dir=` 指定数据与 checkpoint 根目录，`set_seed()` 固定随机种子。
 
 ## 测试
 
 ```bash
-pip install pytest
+pip install pytest numpy pandas scipy torch
 pytest
 ```
 

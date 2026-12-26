@@ -63,8 +63,8 @@ class StockDataHandler(BaseStockHandler):
                 return "sell"
         return "inaction"
 
-    def format_data(self):
-        data = super().format_data()
+    def format_data(self, train_end=None):
+        data = super().format_data(train_end=train_end)
         data["操盘"] = data["操盘"].map(ACTION_MAP).astype(int)
         self.add_date_features(data)
         self.data = data

@@ -9,20 +9,23 @@ import json
 import numpy as np
 from torch.utils.data import DataLoader
 
-from ai_stocks.utils import generate_short_md5
+from ai_stocks.utils import compute_split_plan, generate_short_md5
 from .scaler import MinMaxScaler
 from .stock_dataset import StockDataset
 
 
+def fit_handler_normalization(handler, sequence_length, horizon, test_ratio, purge_gap=None):
+    """按 Dataloader 的真实训练边界重新拟合 Handler 的归一化统计量。"""
+    plan = compute_split_plan(len(handler.origin), sequence_length, horizon, test_ratio, purge_gap)
+    handler.format_data(train_end=plan["train_data_end"])
+    return handler.data
+
+
 class BaseDataloader:
     def __init__(self, data, feature_cols, label_cols, sequence_length=30, horizon=1,
-                 batch_size=32, test_ratio=0.1, purge_gap=0, num_workers=0, scale_labels=True):
+                 batch_size=32, test_ratio=0.1, purge_gap=None, num_workers=0, scale_labels=True):
         if not feature_cols or not label_cols:
             raise ValueError("feature_cols and label_cols are required")
-        if len(data) < sequence_length + horizon:
-            raise ValueError(
-                f"data too short: {len(data)} rows for sequence_length={sequence_length}, horizon={horizon}"
-            )
         self.data = data.reset_index(drop=True)
         self.feature_cols = list(feature_cols)
         self.label_cols = list(label_cols)
@@ -30,7 +33,10 @@ class BaseDataloader:
         self.horizon = horizon
         self.batch_size = batch_size
         self.test_ratio = test_ratio
-        self.purge_gap = purge_gap
+        self.split_plan = compute_split_plan(
+            len(self.data), sequence_length, horizon, test_ratio, purge_gap
+        )
+        self.purge_gap = self.split_plan["purge_gap"]
         self.num_workers = num_workers
         self.cached_dataset = None
         self.label_scaler = (
@@ -39,12 +45,9 @@ class BaseDataloader:
         )
 
     def _train_label_indices(self):
-        n_seq = max(1, len(self.data) - self.sequence_length - self.horizon + 1)
-        n_test = min(max(1, int(n_seq * self.test_ratio)), n_seq - 1)
-        split = n_seq - n_test
-        end = max(1, split - self.purge_gap)
         start = self.sequence_length + self.horizon - 1
-        return np.arange(start, min(start + end, len(self.data)))
+        end = self.split_plan["train_end"]
+        return np.arange(start, start + end)
 
     def _create_sequences(self, data):
         n = len(data) - self.sequence_length - self.horizon + 1
@@ -73,12 +76,7 @@ class BaseDataloader:
     def get_dataset(self):
         if self.cached_dataset is None:
             X, Y = self.create_sequences()
-            n = len(X)
-            n_test = min(max(1, int(n * self.test_ratio)), n - 1)
-            split = n - n_test
-            train_end = split - self.purge_gap
-            if train_end <= 0:
-                raise ValueError("not enough samples for train/test split with purge_gap")
+            train_end, split = self.split_plan["train_end"], self.split_plan["split"]
             self.cached_dataset = (X[:train_end], X[split:], Y[:train_end], Y[split:])
         return self.cached_dataset
 
