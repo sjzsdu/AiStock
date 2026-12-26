@@ -21,6 +21,13 @@ def test_operate_module_forward_shape():
     assert out.shape == (4, 3)
 
 
+def test_operate_module_returns_logits_not_probabilities():
+    model = OperateModule(input_size=21, output_size=3)
+    out = model(torch.randn(4, 30, 21))
+    assert out.shape == (4, 3)
+    assert not torch.allclose(out.sum(dim=1), torch.ones(4), atol=1e-4)
+
+
 def test_kline_module_returns_logits_not_probabilities():
     model = KlineModule(num_classes=5)
     out = model(torch.randn(4, 1, 60, 60))

@@ -53,7 +53,7 @@ class BaseStocks(ABC):
             if symbol in self.trained_stocks:
                 print(f"跳过已训练的股票 {symbol}, 上次训练时间: {self.trained_stocks[symbol]}")
                 continue
-            stock = self.create_prediction_instance(symbol, **self.kwargs)
+            stock = self.create_prediction_instance(symbol, data_dir=self.data_dir, **self.kwargs)
             res[symbol] = stock.train(**kwargs)
             self.trained_stocks[symbol] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self._save_training_history()
@@ -64,7 +64,7 @@ class BaseStocks(ABC):
     def evaluate(self, **kwargs):
         res, metrics = {}, []
         for symbol in self.symbols:
-            stock = self.create_prediction_instance(symbol, **self.kwargs)
+            stock = self.create_prediction_instance(symbol, data_dir=self.data_dir, **self.kwargs)
             metric = stock.evaluate(**kwargs)
             res[symbol] = metric
             metrics.append(metric)
@@ -75,7 +75,7 @@ class BaseStocks(ABC):
     def predict(self, **kwargs):
         res = {}
         for symbol in self.symbols:
-            stock = self.create_prediction_instance(symbol, **self.kwargs)
+            stock = self.create_prediction_instance(symbol, data_dir=self.data_dir, **self.kwargs)
             res[symbol] = stock.predict(**kwargs)
             del stock
         return res
@@ -83,7 +83,7 @@ class BaseStocks(ABC):
     def module_file(self):
         if not self.symbols:
             raise ValueError("no symbols configured")
-        stock = self.create_prediction_instance(self.symbols[0], **self.kwargs)
+        stock = self.create_prediction_instance(self.symbols[0], data_dir=self.data_dir, **self.kwargs)
         try:
             return stock.module_file()
         finally:
@@ -95,6 +95,6 @@ class BaseStocks(ABC):
 
     def train_test(self, **kwargs):
         for symbol in self.symbols:
-            stock = self.create_prediction_instance(symbol, **self.kwargs)
+            stock = self.create_prediction_instance(symbol, data_dir=self.data_dir, **self.kwargs)
             stock.train_test(**kwargs)
             del stock
