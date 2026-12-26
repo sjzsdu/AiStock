@@ -1,52 +1,85 @@
-# K线预测后市涨跌模型
-K线图结合交易量，是其他所有的指标分析的最原始的数据，因此我相信K线中隐藏着某种规律，通过深度学习模型，学习到这种规律并将其应用到未来的预测中，是一个非常有价值的研究方向。K线预测后市涨跌模型是一种基于深度学习的股票价格预测模型，旨在通过分析股票的历史K线数据来预测未来的涨跌趋势。该模型结合了先进的深度学习技术和金融市场的专业知识，为投资者提供了一种全新的、数据驱动的投资决策工具。
+# AiStock
 
-```python
-from ai_stocks import KlinePredictor
-# 以沪深300指数个股为样本，使用MPS加速训练， 可以用GPU, CPU
-kp = KlinePredictor(index = '000300', device = 'mps')
-# 训练模型
-kp.train()
-# 评估模型
-kp.evaluate()
-# 预测个股的后期表现
-kp.predict()
-```
+基于 PyTorch 的 A 股 K 线/价格深度学习研究与预测工具：支持 K 线图像 CNN 分类、多步收盘价预测、价格回归与买卖点分类，提供单只股票与指数成分股批量入口。
 
+## 安装
 
-# AI Stock Predictor
-AI Stock Predictor 是一个简单易用的人工智能工具，用于预测股票的下一交易日开盘价。通过几行代码，即可轻松实现预测。
-
-特点
-简单易用：只需几行代码，即可预测下一交易日的开盘价。
-快速训练：内置高效的训练算法，快速获得预测结果。
-灵活扩展：可以根据需要扩展功能，适用于多种股票分析场景。
-快速开始
-以下是如何使用 AI Stock Predictor 进行股票预测的简单示例：
-
-```python
-from ai_stocks import StockInfo
-
-# 初始化股票信息
-s = StockInfo('601688')
-
-# 训练模型
-s.train()
-
-# 预测下一交易日开盘价
-predicted_price = s.predict_next_day()
-print(f"Predicted opening price for next trading day: {predicted_price}")
-```
-
-安装
 ```bash
 pip install ai_stocks
 ```
 
-## 贡献
-欢迎对本项目的改进提出建议或提交PR！请先 Fork 该项目，然后在本地进行修改，最后提交相关 PR。
+## 快速开始
 
-## 许可证
-本项目采用 MIT 许可证开源。有关更多详细信息，请参阅 LICENSE 文件。
+单只股票（默认挂载 `stock` 预测器，输出未来 5 个交易日收盘价）：
+
+```python
+from ai_stocks import StockInfo
+
+s = StockInfo('601688')
+s.train()
+predicted_prices = s.predict_next_day()  # 首个预测日的还原价格
+print(predicted_prices)
+```
+
+沪深 300 成分股 K 线涨跌分类（支持 `cuda` / `mps` / `cpu`）：
+
+```python
+from ai_stocks import KlinePredictor
+
+kp = KlinePredictor(index='000300', device='mps')
+kp.train()
+kp.evaluate()
+kp.predict()
+```
+
+批量多步收盘价预测：
+
+```python
+from ai_stocks import StockPredictor
+
+sp = StockPredictor(symbols=['601688', '000001'])
+sp.train()
+sp.predict_all()
+sp.show_predicts(percent=5)
+```
+
+## 架构
+
+依赖方向单一，禁止下层反向导入包根：
+
+```
+handlers/    行情清洗、因果买卖点标注、训练区间归一化
+    ↓
+datas/       序列构造、按时间切分 + purge gap、MinMaxScaler、DataLoader
+    ↓
+moduls/      纯 nn.Module（LSTMModule / PriceModule / OperateModule / KlineModule）
+    ↓
+predictions/ 统一训练/评估/预测模板、按 symbol+配置隔离的原子 checkpoint
+    ↓
+predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor
+```
+
+数据正确性约定：
+- 标签只依赖 `t` 时刻及之前的数据：峰谷买卖点由 trailing window 因果判定，无未来函数；
+- 归一化统计量只在训练区间拟合，训练集与测试集按时间切分并丢弃 `purge_gap` 个样本防止窗口重叠；
+- 检查点按 `symbol + 配置哈希` 隔离，支持 `map_location` 跨设备加载与原子写入；
+- 可通过 `data_dir=` 指定数据与 checkpoint 根目录，`set_seed()` 固定随机种子。
+
+## 测试
+
+```bash
+pip install pytest
+pytest
+```
+
+`tests/` 全部离线运行，注入合成行情与模型加载器，不依赖外网数据源。
+
+## 免责声明
+
+本项目仅用于量化研究，预测结果不构成投资建议；模型输出不保证收益，实盘前请独立完成样本外验证与风险评估。
+
+## 贡献与许可证
+
+欢迎 Fork 后提交 PR。本项目采用 MIT 许可证，详见 [LICENSE](LICENSE)。
 
 有问题请联系: 122828837@qq.com
