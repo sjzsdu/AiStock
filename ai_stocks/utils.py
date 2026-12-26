@@ -32,3 +32,16 @@ def gpu_info():
     # 列出每个 GPU 的名称
     for i in range(gpu_count):
         print(f"GPU {i}: {torch.cuda.get_device_name(i)}")
+
+
+def set_seed(seed=42):
+    """固定随机种子以便实验复现。"""
+    import random
+    import numpy as np
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
