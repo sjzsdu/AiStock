@@ -54,6 +54,29 @@ ai-stocks panel-predict --synthetic --data-dir ./data --top-k 5
 
 特征（9 维，均只用 t 及之前的数据）：日收益率、振幅、量比（成交量/20 日均量）、20 日波动率、5/20 日均线偏离、当日收益的截面分位、基准日收益、相对基准超额收益。标签为 `t → t+horizon` 相对沪深 300 超额收益的当日全市场截面分位（0~1）。训练/测试按**全局日期**切分并留出 `purge_gap`，标准化只用测试起点之前的特征拟合。
 
+### KLineFM PIT 数据层
+
+`ai_stocks.klinefm` 提供 PIT 无穿越日线数据层：全市场含退市股 schema、交易日切分 + embargo、
+120 根 K 线 → 10 维窗口内相对特征、1/5/20 日超额收益/最大回撤/未来波动率多任务标签、
+训练集拟合后冻结的方向分档阈值，以及 `leakage_audit`（任一失败阻断训练）。
+
+```bash
+# 离线合成行情输出各切分样本量与标签分布统计（JSON）
+ai-stocks klinefm-stats --synthetic
+python -m ai_stocks.klinefm --synthetic
+# 使用本地 PIT daily_bars CSV
+ai-stocks klinefm-stats --bars ./daily_bars.csv
+```
+
+```python
+from ai_stocks.klinefm import DataConfig, build_klinefm_datasets, KLineWindowDataset
+
+result = build_klinefm_datasets(bars, DataConfig())
+X, y, meta = result["datasets"]["train"]
+dataset = KLineWindowDataset(X, y, result["label_spec"])
+stats = result["stats"]
+```
+
 ## 快速开始
 
 单只股票（默认挂载 `stock` 预测器，输出未来 5 个交易日收盘价）：

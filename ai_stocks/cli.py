@@ -241,6 +241,19 @@ def cmd_panel_predict(args):
     return result
 
 
+def cmd_klinefm_stats(args):
+    from ai_stocks.klinefm.data import main as klinefm_stats
+
+    argv = ["--synthetic", "--seed", str(args.seed)] if args.synthetic else ["--bars", str(args.bars)]
+    if args.train_end:
+        argv += ["--train-end", args.train_end]
+    if args.val_end:
+        argv += ["--val-end", args.val_end]
+    if args.test_end:
+        argv += ["--test-end", args.test_end]
+    return klinefm_stats(argv)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="ai-stocks", description="AiStock 命令行工具")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -278,6 +291,15 @@ def build_parser():
     _add_panel_args(p_panel_predict)
     p_panel_predict.add_argument("--top-k", type=int, default=5)
     p_panel_predict.set_defaults(func=cmd_panel_predict)
+
+    p_klinefm = sub.add_parser("klinefm-stats", help="KLineFM PIT 数据集样本量与标签分布统计")
+    p_klinefm.add_argument("--bars", type=Path, default=None, help="PIT daily_bars CSV 路径")
+    p_klinefm.add_argument("--synthetic", action="store_true", help="使用确定性合成 PIT 行情")
+    p_klinefm.add_argument("--seed", type=int, default=42)
+    p_klinefm.add_argument("--train-end", default=None)
+    p_klinefm.add_argument("--val-end", default=None)
+    p_klinefm.add_argument("--test-end", default=None)
+    p_klinefm.set_defaults(func=cmd_klinefm_stats)
 
     return parser
 
