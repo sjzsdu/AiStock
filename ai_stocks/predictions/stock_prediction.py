@@ -13,7 +13,7 @@ class StockPrediction(BasePrediction):
     name = "stock"
 
     def __init__(self, symbol, loader_kwargs=None, model_kwargs=None, opt_kwargs=None,
-                 sch_kwargs=None, handler=None, **kwargs):
+                 sch_kwargs=None, handler=None, file=None, **kwargs):
         data_dir = kwargs.pop("data_dir", DEFAULT_DATA_DIR)
         self.symbol = symbol
         loader = StockDataloader(symbol, handler=handler, **(loader_kwargs or {}))
@@ -30,7 +30,7 @@ class StockPrediction(BasePrediction):
         model = PriceModule(**_model_kwargs)
         optimizer = torch.optim.Adam(model.parameters(), **_opt_kwargs)
         scheduler = ReduceLROnPlateau(optimizer, "min", **_sch_kwargs)
-        file = checkpoint_path(symbol, self.name, {
+        file = file or checkpoint_path(symbol, self.name, {
             "loader": loader.get_key(), "model": _model_kwargs,
             "optimizer": _opt_kwargs, "scheduler": _sch_kwargs,
         }, data_dir)

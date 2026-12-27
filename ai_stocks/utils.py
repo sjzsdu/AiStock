@@ -42,18 +42,19 @@ def compute_split_plan(n_rows, sequence_length, horizon, test_ratio, purge_gap=N
     train_data_end 是训练样本特征与标签实际用到的最后一行 + 1，也是归一化拟合边界。
     """
     min_purge_gap = sequence_length + horizon - 1
-    gap = min_purge_gap if purge_gap is None else purge_gap
-    if gap < min_purge_gap:
+    fit_all = test_ratio == 0
+    gap = 0 if fit_all else (min_purge_gap if purge_gap is None else purge_gap)
+    if not fit_all and gap < min_purge_gap:
         raise ValueError(
             f"purge_gap={gap} is too small: need >= sequence_length + horizon - 1 = {min_purge_gap} "
             "so the last training label precedes the first test feature window"
         )
     n_seq = n_rows - sequence_length - horizon + 1
-    if n_seq < 2:
+    if n_seq < 1 or (not fit_all and n_seq < 2):
         raise ValueError(
             f"data too short: {n_rows} rows for sequence_length={sequence_length}, horizon={horizon}"
         )
-    n_test = min(max(1, int(n_seq * test_ratio)), n_seq - 1)
+    n_test = 0 if fit_all else min(max(1, int(n_seq * test_ratio)), n_seq - 1)
     split = n_seq - n_test
     train_end = split - gap
     if train_end <= 0:
