@@ -9,7 +9,10 @@ from pathlib import Path
 from .config import DATE_FORMAT, DEFAULT_DATA_DIR
 from .utils import gpu_info, is_a_share, generate_short_md5, set_seed
 from .handlers import StockHandler, StockDataHandler
-from .predictions import StockPrediction, PricePrediction, OperatePrediction, KlinePrediction
+from .predictions import (
+    StockPrediction, PricePrediction, OperatePrediction, KlinePrediction, CrossSectionPrediction,
+)
+from .datas.panel import build_panel, PanelDataloader
 from .stock_info import StockInfo
 from .base_stocks import BaseStocks
 from .stock_predictor import StockPredictor
@@ -20,6 +23,7 @@ __all__ = [
     "gpu_info", "is_a_share", "generate_short_md5", "set_seed",
     "StockHandler", "StockDataHandler",
     "StockPrediction", "PricePrediction", "OperatePrediction", "KlinePrediction",
+    "CrossSectionPrediction", "build_panel", "PanelDataloader",
     "StockInfo", "BaseStocks", "StockPredictor", "KlinePredictor",
 ]
 

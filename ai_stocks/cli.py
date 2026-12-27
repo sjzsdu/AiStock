@@ -73,10 +73,10 @@ def _build_prediction(args, epochs=10):
     )
 
 
-def _require_checkpoint(prediction, action):
+def _require_checkpoint(prediction, action, train_cmd="train"):
     if not prediction.trained:
         raise SystemExit(
-            f"checkpoint 不存在：{prediction.file}；请先运行 `ai-stocks train` 后再 {action}"
+            f"checkpoint 不存在：{prediction.file}；请先运行 `ai-stocks {train_cmd}` 后再 {action}"
         )
 
 
@@ -137,6 +137,110 @@ def cmd_eval(args):
     return result
 
 
+def _add_panel_args(parser, with_training=False):
+    parser.add_argument("--symbols", default=None, help="逗号分隔股票代码；省略时使用合成面板")
+    parser.add_argument("--data-dir", type=Path, default=Path(DEFAULT_DATA_DIR),
+                        help=f"checkpoint 根目录（默认 {DEFAULT_DATA_DIR}）")
+    parser.add_argument("--checkpoint", type=Path, default=None,
+                        help="显式指定 .pth 文件，覆盖按配置哈希推导的路径")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default="auto")
+    parser.add_argument("--synthetic", action="store_true", help="使用确定性合成面板，不访问外部数据源")
+    parser.add_argument("--synthetic-symbols", type=int, default=20)
+    parser.add_argument("--synthetic-days", type=int, default=400)
+    parser.add_argument("--sequence-length", type=int, default=20)
+    parser.add_argument("--horizon", type=int, default=5)
+    parser.add_argument("--test-ratio", type=float, default=0.2)
+    parser.add_argument("--purge-gap", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=64)
+    if with_training:
+        parser.add_argument("--epochs", type=int, default=10)
+
+
+def _build_panel_prediction(args, epochs=10):
+    set_seed(args.seed)
+    from ai_stocks.datas.panel import PanelDataloader, build_panel
+    from ai_stocks.panel_data import ChinaStockPanelProvider, SyntheticPanelProvider
+    from ai_stocks.predictions import CrossSectionPrediction
+    import torch
+    torch.backends.mkldnn.enabled = False
+
+    if args.synthetic or not args.symbols:
+        provider = SyntheticPanelProvider(
+            n_symbols=args.synthetic_symbols, n_days=args.synthetic_days, seed=args.seed
+        )
+        symbols = provider.symbols
+    else:
+        provider = ChinaStockPanelProvider()
+        symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    panel = build_panel(symbols, provider.symbol_frame, provider.benchmark_frame, horizon=args.horizon)
+    loader = PanelDataloader(
+        panel, sequence_length=args.sequence_length, horizon=args.horizon,
+        batch_size=args.batch_size, test_ratio=args.test_ratio, purge_gap=args.purge_gap,
+    )
+    return CrossSectionPrediction(
+        loader, data_dir=args.data_dir, epochs=epochs,
+        device=None if args.device == "auto" else args.device, file=args.checkpoint,
+    )
+
+
+def _ic_result(prediction):
+    ic_mean, ic_std, ic_pos = prediction.evaluate_rank_ic()
+    return {
+        "mean_rank_ic": round(ic_mean, 4),
+        "ic_std": round(ic_std, 4),
+        "positive_ic_ratio": round(ic_pos, 4),
+    }
+
+
+def cmd_panel_train(args):
+    prediction = _build_panel_prediction(args, epochs=args.epochs)
+    resumed = prediction.trained
+    loss_history = prediction.train()
+    result = {
+        "model": "cross_section",
+        "n_symbols": len(prediction.loader.symbols),
+        "n_dates": len(prediction.loader.dates),
+        "checkpoint": prediction.file,
+        "epochs": args.epochs,
+        "final_train_loss": round(float(loss_history[-1]), 6),
+        "test_mse": round(float(prediction.evaluate()), 6),
+        "trained_from_existing_checkpoint": resumed,
+        **_ic_result(prediction),
+    }
+    _print_kv(result)
+    return result
+
+
+def cmd_panel_evaluate(args):
+    prediction = _build_panel_prediction(args)
+    _require_checkpoint(prediction, "panel-evaluate", "panel-train")
+    result = {
+        "model": "cross_section",
+        "checkpoint": prediction.file,
+        "test_mse": round(float(prediction.evaluate()), 6),
+        **_ic_result(prediction),
+    }
+    _print_kv(result)
+    return result
+
+
+def cmd_panel_predict(args):
+    prediction = _build_panel_prediction(args)
+    _require_checkpoint(prediction, "panel-predict", "panel-train")
+    ranking = prediction.predict_latest()
+    result = {
+        "model": "cross_section",
+        "checkpoint": prediction.file,
+        "date": prediction.loader.latest_date(),
+        "ranking": ranking,
+    }
+    _print_kv({k: v for k, v in result.items() if k != "ranking"})
+    for i, row in ranking.head(args.top_k).iterrows():
+        print(f"top_{i + 1}={row['symbol']}:{row['score']:.4f}")
+    return result
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="ai-stocks", description="AiStock 命令行工具")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -161,6 +265,19 @@ def build_parser():
     p_offline.add_argument("--epochs", type=int, default=2)
     p_offline.add_argument("--data-dir", type=Path, default=None)
     p_offline.set_defaults(func=cmd_eval)
+
+    p_panel_train = sub.add_parser("panel-train", help="训练跨股票共享的横截面模型并保存 checkpoint")
+    _add_panel_args(p_panel_train, with_training=True)
+    p_panel_train.set_defaults(func=cmd_panel_train)
+
+    p_panel_eval = sub.add_parser("panel-evaluate", help="加载横截面 checkpoint，评估 MSE 与截面 Rank IC")
+    _add_panel_args(p_panel_eval)
+    p_panel_eval.set_defaults(func=cmd_panel_evaluate)
+
+    p_panel_predict = sub.add_parser("panel-predict", help="加载横截面 checkpoint，输出最新一日全股票打分排序")
+    _add_panel_args(p_panel_predict)
+    p_panel_predict.add_argument("--top-k", type=int, default=5)
+    p_panel_predict.set_defaults(func=cmd_panel_predict)
 
     return parser
 
