@@ -16,3 +16,5 @@ nohup.out
 .data_cache/
 *.pth.tmp
 *.json.tmp
+*.csv.tmp
+klinefm_cache/

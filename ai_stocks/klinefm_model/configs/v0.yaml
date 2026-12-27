@@ -1,0 +1,43 @@
+# KLineFM P1 单股 PatchTST 主干 + 三任务头（对应 klinefm_architecture.md v0）
+# 仅启用 P1 范围配置；cross_layers / 自监督预训练 / 视觉分支属于 P2/P3，不在此配置。
+seed: 42
+
+model:
+  window_len: 120
+  patch_len: 10
+  in_features: 10
+  d_model: 192
+  nhead: 6
+  temporal_layers: 6
+  ffn_ratio: 4
+  dropout: 0.1
+  rope: true
+  horizons: [1, 5, 20]
+  n_buckets: 3
+  pooling: mean
+  use_vision_branch: false
+
+train:
+  epochs: 15
+  head_epochs: 2
+  batch_size: 256
+  lr_head: 1.0e-3
+  lr_backbone: 3.0e-5
+  weight_decay: 0.05
+  warmup_steps: 1000
+  grad_clip: 1.0
+  amp: auto
+  early_stop_metric: val_rankic_5d
+  patience: 4
+  min_delta: 0.0
+  loss_dir_weight: 0.4
+  loss_excess_weight: 0.4
+  loss_risk_weight: 0.2
+  huber_delta: 1.0
+  pinball_quantile: 0.9
+
+evaluation:
+  primary: [rankic_mean, icir, quantile_spread_5d]
+  secondary: [annualized_excess_after_cost, max_drawdown, turnover]
+  baselines: [buy_and_hold, momentum_20d, reversal_5d, moving_average_cross]
+  walk_forward: { retrain_every_months: 6, cost_bps: 10 }

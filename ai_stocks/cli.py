@@ -27,8 +27,8 @@ def _add_common_args(parser, with_model_args=True):
                         help="训练/推理设备（默认 auto）")
     parser.add_argument("--synthetic", action="store_true",
                         help="使用确定性合成行情，不访问外部数据源")
-    parser.add_argument("--synthetic-rows", type=int, default=160,
-                        help="合成行情行数（默认 160，仅 --synthetic 时生效）")
+    parser.add_argument("--synthetic-rows", type=int, default=400,
+                        help="合成行情行数（默认 400，仅 --synthetic 时生效；增大窗口长度时需相应增加）")
     if with_model_args:
         parser.add_argument("--sequence-length", type=int, default=90, help="输入窗口长度（默认 90）")
         parser.add_argument("--horizon", type=int, default=5, help="预测未来交易日数（默认 5）")
@@ -361,6 +361,19 @@ def cmd_panel_walkforward(args):
     return results
 
 
+def cmd_klinefm_stats(args):
+    from ai_stocks.klinefm.data import main as klinefm_stats
+
+    argv = ["--synthetic", "--seed", str(args.seed)] if args.synthetic else ["--bars", str(args.bars)]
+    if args.train_end:
+        argv += ["--train-end", args.train_end]
+    if args.val_end:
+        argv += ["--val-end", args.val_end]
+    if args.test_end:
+        argv += ["--test-end", args.test_end]
+    return klinefm_stats(argv)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="ai-stocks", description="AiStock 命令行工具")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -414,6 +427,15 @@ def build_parser():
     p_dir_pred = sub.add_parser("direction-predict", help="加载方向概率 checkpoint，预测次日上涨概率")
     _add_direction_args(p_dir_pred)
     p_dir_pred.set_defaults(func=cmd_direction_predict)
+
+    p_klinefm = sub.add_parser("klinefm-stats", help="KLineFM PIT 数据集样本量与标签分布统计")
+    p_klinefm.add_argument("--bars", type=Path, default=None, help="PIT daily_bars CSV 路径")
+    p_klinefm.add_argument("--synthetic", action="store_true", help="使用确定性合成 PIT 行情")
+    p_klinefm.add_argument("--seed", type=int, default=42)
+    p_klinefm.add_argument("--train-end", default=None)
+    p_klinefm.add_argument("--val-end", default=None)
+    p_klinefm.add_argument("--test-end", default=None)
+    p_klinefm.set_defaults(func=cmd_klinefm_stats)
 
     return parser
 

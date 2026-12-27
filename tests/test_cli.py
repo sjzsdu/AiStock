@@ -46,6 +46,19 @@ def test_train_evaluate_predict_reuse_checkpoint(tmp_path, capsys, monkeypatch):
     assert "checkpoint=" in out and "test_mse=" in out
 
 
+def test_default_synthetic_smoke_command(tmp_path):
+    """README 默认合成冒烟命令（train → predict）在默认参数下应跑通。"""
+    train_result = run(["train", "--synthetic", "--data-dir", str(tmp_path), "--epochs", "2"])
+    assert train_result["trained_from_existing_checkpoint"] is False
+    assert train_result["checkpoint"].exists()
+    assert "test_mse" in train_result
+
+    predict_result = run(["predict", "--synthetic", "--data-dir", str(tmp_path)])
+    assert predict_result["checkpoint"] == train_result["checkpoint"]
+    assert len(predict_result["predicted_prices"]) == 5
+    assert all(price > 0 for price in predict_result["predicted_prices"])
+
+
 def test_evaluate_without_checkpoint_exits_clearly(tmp_path):
     with pytest.raises(SystemExit, match="ai-stocks train"):
         main(["evaluate", *cli_args(tmp_path)])
