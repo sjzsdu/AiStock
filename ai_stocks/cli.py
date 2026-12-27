@@ -17,6 +17,8 @@ from ai_stocks.utils import set_seed
 
 
 def _add_common_args(parser, with_model_args=True):
+    parser.add_argument("symbol", nargs="?", default=argparse.SUPPRESS,
+                        help="股票代码位置参数，如 ai-stocks predict 601688（默认 601688）")
     parser.add_argument("--symbol", default="601688", help="股票代码（默认 601688）")
     parser.add_argument("--data-dir", type=Path, default=Path(DEFAULT_DATA_DIR),
                         help=f"checkpoint 根目录（默认 {DEFAULT_DATA_DIR}）")
@@ -30,7 +32,7 @@ def _add_common_args(parser, with_model_args=True):
     parser.add_argument("--synthetic-rows", type=int, default=160,
                         help="合成行情行数（默认 160，仅 --synthetic 时生效）")
     if with_model_args:
-        parser.add_argument("--sequence-length", type=int, default=90, help="输入窗口长度（默认 90）")
+        parser.add_argument("--sequence-length", type=int, default=20, help="输入窗口长度（默认 20）")
         parser.add_argument("--horizon", type=int, default=5, help="预测未来交易日数（默认 5）")
         parser.add_argument("--test-ratio", type=float, default=0.2, help="留出测试集比例（默认 0.2）")
         parser.add_argument("--purge-gap", type=int, default=None,
@@ -117,8 +119,12 @@ def cmd_evaluate(args):
 
 
 def cmd_predict(args):
-    prediction = _build_prediction(args)
-    _require_checkpoint(prediction, "predict")
+    prediction = _build_prediction(args, epochs=args.epochs)
+    if not prediction.trained:
+        if args.auto_train:
+            prediction.train()
+        else:
+            _require_checkpoint(prediction, "predict", "train")
     prediction.predict()
     result = {
         "symbol": args.symbol,
@@ -127,6 +133,17 @@ def cmd_predict(args):
         "predicted_prices": [round(float(v), 4) for v in prediction.predicts],
         "grow_percent": prediction.grow_percent(),
     }
+    # 同配置若已有方向概率模型，一并给出次日上涨概率与样本外准确率结论
+    if args.checkpoint is None:
+        direction = _build_direction_prediction(args, epochs=args.epochs)
+        if args.auto_train and not direction.trained:
+            direction.train()
+        if direction.trained:
+            result.update(direction.predict_probability())
+            if direction.loader.test_ratio > 0:
+                metrics = direction.evaluate_metrics()
+                result["direction_accuracy"] = metrics["accuracy"]
+                result["direction_verdict"] = metrics["verdict"]
     _print_kv(result)
     if args.show:
         prediction.show()
@@ -150,11 +167,11 @@ def _build_direction_prediction(args, epochs=10):
             args.symbol, n=args.synthetic_rows, seed=args.seed
         ))
     else:
-        handler = StockHandler(args.symbol, days=args.days)
+        handler = StockHandler(args.symbol, days=getattr(args, "days", 365))
     from ai_stocks.predictions import StockDirectionPrediction
     return StockDirectionPrediction(
         args.symbol, handler=handler, loader_kwargs=_loader_kwargs(args),
-        model_kwargs={"head": args.head}, data_dir=args.data_dir, epochs=epochs,
+        model_kwargs={"head": getattr(args, "head", "linear")}, data_dir=args.data_dir, epochs=epochs,
         device=None if args.device == "auto" else args.device, file=args.checkpoint,
     )
 
@@ -328,6 +345,19 @@ def cmd_panel_predict(args):
     return result
 
 
+def cmd_models(args):
+    files = sorted(args.data_dir.rglob("*.pth")) if args.data_dir.exists() else []
+    rows = []
+    for path in files:
+        rows.append({"path": str(path), "size_kb": round(path.stat().st_size / 1024, 1)})
+    result = {"count": len(rows), "total_kb": round(sum(r["size_kb"] for r in rows), 1),
+              "models": rows}
+    print(f"count={result['count']} total_kb={result['total_kb']} data_dir={args.data_dir}")
+    for row in rows:
+        print(f"  {row['path']}  {row['size_kb']}K")
+    return result
+
+
 def _add_walkforward_args(parser):
     _add_panel_args(parser)
     parser.add_argument("--initial-train", type=int, default=60, help="首折训练序列数")
@@ -378,7 +408,14 @@ def build_parser():
     p_predict = sub.add_parser("predict", help="加载已保存 checkpoint，用最新窗口预测未来价格")
     _add_common_args(p_predict)
     p_predict.add_argument("--show", action="store_true", help="绘制历史与预测价格曲线")
+    p_predict.add_argument("--auto-train", action="store_true", help="checkpoint 不存在时自动先训练")
+    p_predict.add_argument("--epochs", type=int, default=10, help="自动训练时的轮数（默认 10）")
     p_predict.set_defaults(func=cmd_predict)
+
+    p_models = sub.add_parser("models", help="列出本地 checkpoint 的位置与大小")
+    p_models.add_argument("--data-dir", type=Path, default=Path(DEFAULT_DATA_DIR),
+                          help=f"checkpoint 根目录（默认 {DEFAULT_DATA_DIR}）")
+    p_models.set_defaults(func=cmd_models)
 
     p_offline = sub.add_parser("eval", help="一键可复现离线评估（合成数据：训练 → 评估 → 预测）")
     p_offline.add_argument("--seed", type=int, default=42)

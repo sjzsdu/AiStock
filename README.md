@@ -14,19 +14,23 @@ pip install "git+https://github.com/sjzsdu/AiStock.git"
 
 安装后提供 `ai-stocks` 命令，按「先训练落盘 → 再加载模型评估/预测」的流程使用：
 
+最简用法（股票代码直接跟在命令后，其余参数均有默认值，checkpoint 默认写 `./data/<symbol>/`）：
+
 ```bash
-# 1) 训练并保存 checkpoint（默认留出 20% 测试集，按时间切分 + purge gap）
-ai-stocks train --symbol 601688 --data-dir ./data --epochs 20
-
-# 2) 加载同一 checkpoint 在留出测试集上评估（不重新训练）
-ai-stocks evaluate --symbol 601688 --data-dir ./data
-
-# 3) 加载同一 checkpoint，用最新窗口预测未来 horizon 个交易日收盘价（不重新训练）
-ai-stocks predict --symbol 601688 --data-dir ./data
+ai-stocks predict 601688          # 加载已训练模型，输出未来 5 日价格 + 次日上涨概率/准确率结论
+ai-stocks train 601688            # 训练并保存 checkpoint（默认留出 20% 测试集 + purge gap）
+ai-stocks evaluate 601688         # 加载同一 checkpoint 评估（不重训）
+ai-stocks models                  # 列出本地 checkpoint 路径与大小
 ```
 
-常用选项：
-- `--device auto|cpu|cuda|mps`、`--seed`、`--sequence-length`、`--horizon`、`--test-ratio`、`--purge-gap`、`--batch-size`、`--data-dir`、`--checkpoint <path>`、`--limit-ratio`（单日涨跌幅限制，默认按代码自动判定：主板 10%、创业板/科创板 20%，ST 可用 `--limit-ratio 0.05`）。
+首次使用某只股票、还没有 checkpoint 时：
+
+```bash
+ai-stocks predict 601688 --auto-train   # 自动训练价格模型与方向概率模型后再预测
+```
+
+传统 `--symbol 601688` 写法仍然兼容。常用选项：
+- `--device auto|cpu|cuda|mps`、`--seed`、`--sequence-length`（默认 20）、`--horizon`（默认 5）、`--test-ratio`、`--purge-gap`、`--batch-size`、`--data-dir`（默认 `data`）、`--checkpoint <path>`、`--limit-ratio`（单日涨跌幅限制，默认按代码自动判定：主板 10%、创业板/科创板 20%，ST 可用 `--limit-ratio 0.05`）。
 - `train` 再次运行会**续训**已有 checkpoint；若要从头训练，删除旧 checkpoint 或用 `--checkpoint` 指定新路径。
 - `evaluate` / `predict` 必须与 `train` 使用相同的 loader 配置才能命中同一 checkpoint；也可用 `train` 输出的 `checkpoint=` 路径配合 `--checkpoint` 直接指定。
 - `train --fit-all` 用全部数据训练（不留测试集，无法诚实评估），之后可用 `predict --fit-all --checkpoint <path>` 预测。
@@ -68,9 +72,9 @@ ai-stocks panel-evaluate --probability --synthetic --data-dir ./data
 ai-stocks panel-predict --probability --synthetic --data-dir ./data --top-k 5
 
 # 单股次日方向概率（601688）
-ai-stocks direction-train --symbol 601688 --data-dir ./data --epochs 20
-ai-stocks direction-evaluate --symbol 601688 --data-dir ./data
-ai-stocks direction-predict --symbol 601688 --data-dir ./data
+ai-stocks direction-train 601688 --data-dir ./data --epochs 20
+ai-stocks direction-evaluate 601688 --data-dir ./data
+ai-stocks direction-predict 601688 --data-dir ./data
 ```
 
 `verdict` 判据（全部在样本外计算）：
