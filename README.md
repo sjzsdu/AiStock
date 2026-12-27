@@ -207,6 +207,41 @@ bt = run_backtest(test.frame(scores, horizon=5)[["date", "symbol", "score"]], ba
 
 > 仅用于量化研究，不构成投资建议，不做实盘下单。
 
+## KLineFM P1 单股 PatchTST 主干与三任务头
+
+模型与训练入口位于 `ai_stocks/klinefm_model/`（与数据层 `ai_stocks.klinefm`、评估层 `ai_stocks.klinefm_eval` 分离），对应 `klinefm_architecture.md` v0：
+
+- **主干**：PatchTST 风格单股时序 Transformer——`window_len=120` 切 `patch_len=10`（12 个 patch，10×10→`d_model=192`）+ 可学习位置编码 + 6 层 Pre-LN Transformer（显式多头注意力 + RoPE + GELU + dropout 0.1），池化后输出个股表征 `h(i,t)`。
+- **三任务头**：方向分档（3 horizon × 3 档 CrossEntropy）、超额收益回归（3 horizon Huber δ=1.0）、风险预测（`max_dd`/`future_vol` 的点预测 Huber + 0.9 分位 Pinball）。
+- **联合损失**：`L_ft = 0.4·L_dir + 0.4·L_excess + 0.2·L_risk`；先冻结主干只训任务头 `head_epochs=2` 个 epoch，再以 `lr_backbone=3e-5` / `lr_head=1e-3` 全参微调；AdamW（weight_decay=0.05）、warmup + cosine、grad_clip=1.0、AMP 自动（CPU 关闭）。
+- **早停与选模**：只看验证集 `val_rankic_5d`（patience=4）；测试集仅在配置冻结后 `--eval-test` 评估一次；方向分档阈值来自训练集拟合的 `FittedLabelSpec`，验证/测试不重拟合；`leakage_audit` 任一失败直接抛出 `LeakageAuditError` 阻断训练。
+- **评估口径**：模型打分 = 超额收益回归头主 horizon（默认 5 日）输出；与朴素基线共用 `ai_stocks.klinefm_eval` 的逐日 RankIC/ICIR、分层标签指标与 T+1、10bps 回测。
+- **接口**：`X (N,L,10)` 窗口内相对特征；`RiskHead` 输出通道顺序 `[max_dd_h1..hH, future_vol_h1..hH]`。配置默认值见 `ai_stocks/klinefm_model/config.py`，YAML 模板见 `configs/v0.yaml`（读取 YAML 需要可选依赖 `pyyaml`，也可用 JSON 配置）。
+
+离线合成闭环冒烟（确定性合成行情，验证「数据 → 训练 → 评估 → 报告」链路，不碰真实数据）：
+
+```bash
+python -m ai_stocks.klinefm_model --synthetic \
+  --synthetic-symbols 6 --synthetic-days 420 \
+  --window-len 30 --horizons 5 --patch-len 5 \
+  --d-model 16 --nhead 2 --layers 1 --ffn-ratio 2 \
+  --epochs 2 --head-epochs 1 --batch-size 32 --warmup-steps 2 \
+  --seeds 42,43 --eval-test --out-dir ./reports/klinefm_model_smoke
+```
+
+v0 结构（合成数据，按需缩短 epoch；真实数据 `--bars` 需满足 `ai_stocks.klinefm.data.BARS_SCHEMA` 且 `leakage_audit` 全绿）：
+
+```bash
+python -m ai_stocks.klinefm_model --synthetic \
+  --config ai_stocks/klinefm_model/configs/v0.yaml \
+  --epochs 2 --head-epochs 1 --warmup-steps 10 \
+  --seeds 42,43 --save-checkpoints --out-dir ./reports/klinefm_model_v0
+```
+
+输出 `report.md`（人读：数据与口径 / 模型与训练配置 / 验证集多 seed 指标与训练曲线 / 基线对比 / 验收对照 / 指标定义与边界说明）、`report.json`（机读全量指标与数据指纹）、`experiment_config.json`（实际生效配置），`--save-checkpoints` 写入 `checkpoints/seed{seed}.pt`（含 `model_config` / `train_config` / `state_dict`）。相同 seed、配置与数据指纹下训练历史、验证指标与权重逐字节一致（`python -m ai_stocks.klinefm_model` 固定 Python/NumPy/PyTorch 种子与 DataLoader 洗牌顺序，数据按 `(symbol, trade_date)` 稳定排序）。
+
+边界说明：本模块当前只验证模型骨架与合成/小样本工程闭环；当前 PIT 复权因子覆盖不足，**不得基于真实全市场数据用其输出收益或选股结论**，真实信号验证待 WAN-496 补齐因子后另开训练任务。P1 不启用横截面注意力、自监督预训练与视觉分支（P2/P3）。
+
 ## 测试
 
 ```bash
