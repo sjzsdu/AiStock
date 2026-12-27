@@ -26,7 +26,7 @@ ai-stocks predict --symbol 601688 --data-dir ./data
 ```
 
 常用选项：
-- `--device auto|cpu|cuda|mps`、`--seed`、`--sequence-length`、`--horizon`、`--test-ratio`、`--purge-gap`、`--batch-size`、`--data-dir`、`--checkpoint <path>`。
+- `--device auto|cpu|cuda|mps`、`--seed`、`--sequence-length`、`--horizon`、`--test-ratio`、`--purge-gap`、`--batch-size`、`--data-dir`、`--checkpoint <path>`、`--limit-ratio`（单日涨跌幅限制，默认按代码自动判定：主板 10%、创业板/科创板 20%，ST 可用 `--limit-ratio 0.05`）。
 - `train` 再次运行会**续训**已有 checkpoint；若要从头训练，删除旧 checkpoint 或用 `--checkpoint` 指定新路径。
 - `evaluate` / `predict` 必须与 `train` 使用相同的 loader 配置才能命中同一 checkpoint；也可用 `train` 输出的 `checkpoint=` 路径配合 `--checkpoint` 直接指定。
 - `train --fit-all` 用全部数据训练（不留测试集，无法诚实评估），之后可用 `predict --fit-all --checkpoint <path>` 预测。
@@ -133,6 +133,7 @@ predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / CrossSec
 - **横截面链路**（`panel_data` → `build_panel` → `PanelDataloader` → `CrossSectionPrediction`）：全市场共享一个模型，适合选股打分，输出可横向排序。
 
 数据正确性约定：
+- 单股 `StockDataloader` 使用无量纲相对特征（日收益、振幅、量比、波动率、均线偏离），标签为**未来逐日收益率**而非绝对价格；`predict` 按涨跌停幅度裁剪逐日收益率后从最新收盘价还原价格，预测不会突破涨停/跌停板；
 - 标签只依赖 `t` 时刻及之前的数据：峰谷买卖点由 trailing window 因果判定，无未来函数；
 - 归一化统计量只由 Dataloader 训练边界（特征与标签实际用到的行）拟合；训练集与测试集按时间切分，`purge_gap` 默认 `sequence_length + horizon - 1`，保证最后训练标签行严格早于首个测试特征行；
 - 检查点按 `symbol + 配置哈希` 隔离，支持 `map_location` 跨设备加载与原子写入；

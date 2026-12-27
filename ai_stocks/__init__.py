@@ -7,7 +7,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .config import DATE_FORMAT, DEFAULT_DATA_DIR
-from .utils import gpu_info, is_a_share, generate_short_md5, set_seed
+from .utils import gpu_info, is_a_share, generate_short_md5, set_seed, daily_limit_ratio
 from .handlers import StockHandler, StockDataHandler
 from .predictions import (
     StockPrediction, PricePrediction, OperatePrediction, KlinePrediction, CrossSectionPrediction,
@@ -20,7 +20,7 @@ from .kline_predictor import KlinePredictor
 
 __all__ = [
     "DATE_FORMAT", "DEFAULT_DATA_DIR",
-    "gpu_info", "is_a_share", "generate_short_md5", "set_seed",
+    "gpu_info", "is_a_share", "generate_short_md5", "set_seed", "daily_limit_ratio",
     "StockHandler", "StockDataHandler",
     "StockPrediction", "PricePrediction", "OperatePrediction", "KlinePrediction",
     "CrossSectionPrediction", "build_panel", "PanelDataloader",

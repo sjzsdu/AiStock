@@ -36,6 +36,8 @@ def _add_common_args(parser, with_model_args=True):
         parser.add_argument("--purge-gap", type=int, default=None,
                             help="训练/测试间隔样本数（默认 sequence_length + horizon - 1）")
         parser.add_argument("--batch-size", type=int, default=32, help="批大小（默认 32）")
+        parser.add_argument("--limit-ratio", type=float, default=None,
+                            help="单日涨跌幅限制，如 0.10 / 0.20 / 0.05；默认按代码自动判定")
         parser.add_argument("--fit-all", action="store_true",
                             help="用全部数据训练（不留测试集，不能用于诚实评估）")
 
@@ -70,6 +72,7 @@ def _build_prediction(args, epochs=10):
         epochs=epochs,
         device=None if args.device == "auto" else args.device,
         file=args.checkpoint,
+        limit_ratio=args.limit_ratio,
     )
 
 
