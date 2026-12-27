@@ -224,7 +224,7 @@ pytest
 
 - **唯一训练/评估真相源**：回补目录 `klinefm_cache/`（默认 `./klinefm_cache`），包含 `bars/{symbol}.csv` 全市场日线、`adj_factor.csv`（按 symbol 分片 `adj_factor_parts/` 流式合并）PIT 累计复权因子、`bench_close.csv`、`delisted.csv`、`factors_manifest.json` 覆盖清单、`factor_verification.json`、`coverage_report.json`、`blockers.json`。
 - **TongStock SQLite 只读原始种子**：仅作为回补时的回退收盘价来源；本机快照只有 27 只代码，不能单独作为全市场训练真相源，也绝不会被写入。
-- **评估层与模型层消费同一份 canonical 数据**：先 `export` 出带完整 `BARS_SCHEMA` 的 `daily_bars.csv`（导出前强制校验 `leakage_audit` 全绿）；评估层 `python -m ai_stocks.klinefm_eval --bars ./klinefm_cache/daily_bars.csv ...` 与模型层 `load_daily_bars("cache", aux_dir="./klinefm_cache")` 读取同一份 bars，不经手两套数据加工。
+- **评估层与模型层消费同一份 canonical 数据**：先 `export` 出带完整 `BARS_SCHEMA` 的 `daily_bars.csv`（默认剔除 `blocked_symbols`，导出前强制校验 `leakage_audit` 全绿）；评估层 `python -m ai_stocks.klinefm_eval --bars ./klinefm_cache/daily_bars.csv ...` 与模型层 `load_daily_bars("cache", aux_dir="./klinefm_cache")` 读取同一份 bars，不经手两套数据加工。
 
 ```python
 from ai_stocks.klinefm import DataConfig, leakage_audit
@@ -249,7 +249,7 @@ python -m klinefm_backfill backfill --aux-dir ./klinefm_cache --steps factors --
 python -m klinefm_backfill verify-factors --aux-dir ./klinefm_cache --limit 10
 # 4) 覆盖率与降级字段报告（含训练区间 2011-01-01 ~ 2026-01-01 因子覆盖率）
 python -m klinefm_backfill report --aux-dir ./klinefm_cache --output ./klinefm_cache/coverage_report.json
-# 5) 导出评估层/模型层共用的 daily_bars.csv（窗口按需收窄；导出前校验 leakage_audit 全绿）
+# 5) 导出评估层/模型层共用的 daily_bars.csv（窗口按需收窄；默认剔除 blocked_symbols，导出前校验 leakage_audit 全绿）
 python -m klinefm_backfill export --aux-dir ./klinefm_cache \
   --output ./klinefm_cache/daily_bars.csv --start 2025-01-01 --end 2025-12-31
 ```

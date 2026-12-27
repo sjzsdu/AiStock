@@ -621,3 +621,116 @@ def test_factor_coverage_counts_blocked_symbol_bars(tmp_path: Path):
     assert cov["coverage"] == pytest.approx(0.4)
     assert cov["blocked_symbols"] == ["000002.SZ"]
     assert not cov["passed"]
+
+
+def test_unordered_input_does_not_leak_future_pit_factor(tmp_path: Path):
+    """乱序行不得把除权日之后的因子回填到除权日之前（未来函数泄漏回归）。"""
+    aux = tmp_path / "aux"
+    aux.mkdir()
+    dates = ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07"]
+    pd.DataFrame({"trade_date": dates, "bench_close": [3000.0] * 4}).to_csv(
+        aux / "bench_close.csv", index=False
+    )
+    pd.DataFrame({
+        "trade_date": ["2025-01-06"],
+        "symbol": ["000001.SZ"],
+        "adj_factor": [2.0],
+    }).to_csv(aux / "adj_factor.csv", index=False)
+    raw = pd.DataFrame({
+        "trade_date": pd.to_datetime(["2025-01-06", "2025-01-02", "2025-01-03", "2025-01-07"]),
+        "symbol": ["000001.SZ"] * 4,
+        "open": [10.0] * 4, "high": [10.5] * 4, "low": [9.5] * 4, "close": [10.2] * 4,
+        "volume": [1e6] * 4, "amount": [1e7] * 4,
+    })
+    with pytest.warns(RuntimeWarning):
+        df = load_daily_bars(raw, aux_dir=aux)
+    by_date = df.set_index("trade_date")["adj_factor"]
+    assert by_date.loc["2025-01-02"] == 1.0
+    assert by_date.loc["2025-01-03"] == 1.0
+    assert by_date.loc["2025-01-06"] == pytest.approx(2.0)
+    assert by_date.loc["2025-01-07"] == pytest.approx(2.0)
+    prov = df.attrs["provenance"]
+    assert prov["pit_factor_coverage"] == pytest.approx(0.5)
+    assert "000001.SZ" in prov["pit_factor_uncovered_symbols"]
+    rep = coverage_report(df)
+    assert rep["blocked_symbols"] == ["000001.SZ"]
+    assert rep["trainable"] is False
+
+
+def test_export_excludes_pit_factor_blocked_symbols(tmp_path: Path):
+    """部分覆盖导出默认剔除被阻断标的，避免下游把回退 1.0 当成真实 PIT 因子。"""
+    db = tmp_path / "fixture.db"
+    make_sqlite_fixture(db, with_tables=False)
+    with sqlite3.connect(db) as con:
+        con.execute("INSERT INTO stockinfo VALUES ('000002', '万科A', 'sz', '')")
+        raw_dates = ["20250102", "20250103", "20250106", "20250107", "20250108"]
+        con.executemany(
+            "INSERT INTO kline VALUES (?, 9, ?, ?, ?, ?, ?, ?, ?)",
+            [("000002", d, 10.0, 10.5, 9.5, 10.0, 1000.0, 12345.0) for d in raw_dates],
+        )
+    aux = tmp_path / "aux"
+    aux.mkdir()
+    dates = ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09"]
+    pd.DataFrame({"trade_date": dates, "bench_close": 3000.0}).to_csv(
+        aux / "bench_close.csv", index=False
+    )
+    pd.DataFrame({"symbol": ["000002.SZ"], "delisted_date": ["2025-01-09"]}).to_csv(
+        aux / "delisted.csv", index=False
+    )
+    # 仅给 600519.SH / 000002.SZ 因子，000001.SZ 为 blocked
+    pd.DataFrame({
+        "trade_date": dates + dates[:5],
+        "symbol": ["600519.SH"] * 6 + ["000002.SZ"] * 5,
+        "adj_factor": [1.0] * 11,
+    }).to_csv(aux / "adj_factor.csv", index=False)
+
+    out = aux / "daily_bars.csv"
+    with pytest.warns(RuntimeWarning):
+        result = export_daily_bars(aux, out, source="sqlite", db_path=db, start="2025-01-01", end="2025-01-31")
+    assert result["excluded_blocked_symbols"] == ["000001.SZ"]
+    assert result["blocked_symbols"] == []
+    assert all(result["leakage_audit"].values())
+    exported = pd.read_csv(out)
+    assert set(exported["symbol"].unique()) == {"600519.SH", "000002.SZ"}
+    assert len(exported) == 11
+    assert any("已剔除" in w for w in result["warnings"])
+
+    with pytest.warns(RuntimeWarning):
+        allowed = export_daily_bars(
+            aux, out, source="sqlite", db_path=db, start="2025-01-01", end="2025-01-31", allow_blocked=True
+        )
+    assert allowed["allow_blocked"] is True
+    assert allowed["blocked_symbols"] == ["000001.SZ"]
+    assert set(pd.read_csv(out)["symbol"].unique()) == {"000001.SZ", "600519.SH", "000002.SZ"}
+
+
+def test_trainable_true_with_full_pit_coverage_despite_advisory_degradations(tmp_path: Path):
+    """全覆盖且无 blocked 时 trainable 为 True，同时保留降级提示。"""
+    db = tmp_path / "fixture.db"
+    make_sqlite_fixture(db, with_tables=False)
+    with sqlite3.connect(db) as con:
+        con.execute("DELETE FROM kline WHERE code='000001' AND date='20250109'")
+    aux = tmp_path / "aux"
+    aux.mkdir()
+    dates = ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09"]
+    pd.DataFrame({"trade_date": dates, "bench_close": 3000.0}).to_csv(
+        aux / "bench_close.csv", index=False
+    )
+    pd.DataFrame({"symbol": ["000001.SZ"], "delisted_date": ["2025-01-09"]}).to_csv(
+        aux / "delisted.csv", index=False
+    )
+    pd.DataFrame({
+        "trade_date": dates + dates,
+        "symbol": ["000001.SZ"] * 6 + ["600519.SH"] * 6,
+        "adj_factor": [1.0] * 12,
+    }).to_csv(aux / "adj_factor.csv", index=False)
+    with pytest.warns(RuntimeWarning):
+        df = load_daily_bars(db, aux_dir=aux)
+    rep = coverage_report(df)
+    assert rep["pit_factor_coverage"] == 1.0
+    assert rep["blocked_symbols"] == []
+    assert rep["trainable"] is True
+    assert all(rep["leakage_audit"].values())
+    assert any("limit_flags" in w for w in rep["warnings"])
+    assert any("industry_code" in w for w in rep["warnings"])
+    assert any("is_suspended" in w for w in rep["warnings"])

@@ -38,6 +38,7 @@ from klinefm_sources import (
     _connect_readonly,
     _normalize_symbol,
     coverage_report,
+    filter_trainable_bars,
     load_daily_bars,
     summarize_sources,
 )
@@ -1096,8 +1097,12 @@ def export_daily_bars(
     start: str = TRAIN_WINDOW_START,
     end: str = TRAIN_WINDOW_END,
     symbols: Optional[Sequence[str]] = None,
+    allow_blocked: bool = False,
 ) -> Dict[str, Any]:
-    """从统一 canonical cache 导出 daily_bars CSV（评估层 --bars 与模型层共用同一份数据）。"""
+    """从统一 canonical cache 导出 daily_bars CSV（评估层 --bars 与模型层共用同一份数据）。
+
+    默认剔除 PIT 因子未覆盖的 blocked_symbols，避免下游把回退的 1.0 当真实复权因子。
+    """
     aux_dir = Path(aux_dir).expanduser()
     if source == "auto":
         bars_dir = aux_dir / "bars"
@@ -1108,6 +1113,13 @@ def export_daily_bars(
     else:
         src = str(Path(db_path).expanduser())
     bars = load_daily_bars(src, start=start, end=end, symbols=symbols, aux_dir=aux_dir)
+    blocked = list(bars.attrs.get("source_report", {}).get("blocked_symbols", []))
+    excluded: List[str] = []
+    if blocked and not allow_blocked:
+        excluded = blocked
+        bars = filter_trainable_bars(bars)
+        if bars.empty:
+            raise ValueError(f"剔除 {len(excluded)} 只 PIT 因子未覆盖标的后无可导出数据")
     audit = leakage_audit(bars, DataConfig())
     if len(bars) and not all(audit.values()):
         failed = [k for k, v in audit.items() if not v]
@@ -1117,6 +1129,12 @@ def export_daily_bars(
         dt = pd.to_datetime(out[col], errors="coerce")
         out[col] = dt.dt.strftime("%Y-%m-%d")
     _df_to_csv(out, Path(output))
+    warnings_list = list(bars.attrs.get("source_report", {}).get("warnings", []))
+    if excluded:
+        warnings_list.append(
+            f"[klinefm][export] 已剔除 {len(excluded)} 只 PIT 因子未覆盖标的（如 {', '.join(excluded[:5])}），"
+            "禁止将其回退因子 1.0 当作真实 PIT 因子"
+        )
     return {
         "status": "ok",
         "output": str(output),
@@ -1125,8 +1143,10 @@ def export_daily_bars(
         "symbols": int(bars["symbol"].nunique()),
         "window": [start, end],
         "leakage_audit": audit,
-        "warnings": list(bars.attrs.get("source_report", {}).get("warnings", [])),
-        "blocked_symbols": list(bars.attrs.get("source_report", {}).get("blocked_symbols", [])),
+        "warnings": warnings_list,
+        "blocked_symbols": [s for s in blocked if s in set(bars["symbol"].unique())],
+        "excluded_blocked_symbols": excluded,
+        "allow_blocked": bool(allow_blocked),
     }
 
 
@@ -1187,6 +1207,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     e.add_argument("--start", default=TRAIN_WINDOW_START)
     e.add_argument("--end", default=TRAIN_WINDOW_END)
     e.add_argument("--symbols", nargs="*", default=None)
+    e.add_argument("--allow-blocked", action="store_true", help="保留 PIT 因子未覆盖标的（默认剔除，仅限诊断）")
 
     args = parser.parse_args(argv)
     aux_dir = Path(args.aux_dir).expanduser()
@@ -1227,6 +1248,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             start=args.start,
             end=args.end,
             symbols=args.symbols,
+            allow_blocked=args.allow_blocked,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return 0

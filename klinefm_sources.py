@@ -348,6 +348,19 @@ def coverage_report(
         s = bars["adj_factor"]
         pit_cov = float((s.notna() & np.isfinite(s) & (s > 0)).mean()) if len(s) else 0.0
     blocked = list(provenance.get("pit_factor_uncovered_symbols", []))
+    # derived / 容忍的 missing 降级只作提示，不阻断入训；真正的门禁是 schema、PIT 因子覆盖与 blocked
+    blocking_degraded = {
+        field for field, info in degraded_fields.items()
+        if field == "adj_factor" or (isinstance(info, dict) and info.get("status") == "blocked")
+    }
+    trainable = bool(
+        len(bars)
+        and not missing_columns
+        and not blocked
+        and not blocking_degraded
+        and pit_cov is not None
+        and pit_cov >= 1.0
+    )
     report: Dict[str, Any] = {
         "source": source,
         "rows": int(len(bars)),
@@ -361,7 +374,7 @@ def coverage_report(
         "blocked_symbols": blocked,
         "degraded_fields": degraded_fields,
         "warnings": list(provenance.get("warnings", [])),
-        "trainable": bool(len(bars)) and not degraded_fields and not missing_columns,
+        "trainable": trainable,
         "non_null_ratio": non_null,
         "non_default_ratio": non_default,
         "provenance": provenance,
@@ -759,18 +772,18 @@ def load_daily_bars(
 def _apply_pit_factor_frame(
     df: pd.DataFrame, aux_df: pd.DataFrame
 ) -> Tuple[pd.Series, float, List[str]]:
-    """as-of 对齐 PIT 因子并 ffill；返回 (填充后的因子列, 真实覆盖率, 未覆盖标的)。"""
+    """as-of 对齐 PIT 因子；返回 (因子列, 真实覆盖率, 未覆盖标的)。"""
     aux_df = aux_df.copy()
     aux_df["trade_date"] = pd.to_datetime(aux_df["trade_date"]).astype("datetime64[ns]")
     aux_df["symbol"] = aux_df["symbol"].map(lambda c: _normalize_symbol(str(c)))
+    # _asof_join 已按日期 backward 对齐；不能再按输入行序 ffill，否则乱序输入会把未来因子回填到除权日前
     raw, _ = _asof_join(df, aux_df, "adj_factor", by_symbol=True)
     raw = pd.Series(raw, index=df.index)
-    filled = raw.groupby(df["symbol"], sort=False).ffill()
-    covered = filled.notna()
+    covered = raw.notna()
     ratio = float(covered.mean()) if len(df) else 0.0
     per_symbol = covered.groupby(df["symbol"]).mean()
     uncovered = sorted(per_symbol[per_symbol < 1.0].index.tolist())
-    return filled.fillna(1.0).astype("float64"), ratio, uncovered
+    return raw.fillna(1.0).astype("float64"), ratio, uncovered
 
 
 def summarize_sources(
