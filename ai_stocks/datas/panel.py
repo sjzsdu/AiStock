@@ -48,7 +48,7 @@ def _single_symbol_frame(kline, bench_close):
     close = kline["收盘"].astype(float)
     prev_close = close.shift(1)
     ret_1 = close / prev_close - 1
-    bench_ret = bench_close.pct_change()
+    bench_ret = bench_close.pct_change() if bench_close is not None else pd.Series(0.0, index=kline.index)
     volume = kline["成交量"].astype(float)
     return pd.DataFrame({
         "ret_1": ret_1,
@@ -61,6 +61,11 @@ def _single_symbol_frame(kline, bench_close):
         "excess_ret_1": ret_1 - bench_ret,
         "close": close,
     }).fillna(0.0)
+
+
+def relative_features(kline, bench_close=None):
+    """单只股票的无量纲相对特征（不含绝对价格列）。"""
+    return _single_symbol_frame(kline, bench_close).drop(columns=["close"])
 
 
 def build_panel(symbols, data_provider, benchmark_provider=None, horizon=5):
