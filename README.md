@@ -54,6 +54,30 @@ ai-stocks panel-predict --synthetic --data-dir ./data --top-k 5
 
 特征（9 维，均只用 t 及之前的数据）：日收益率、振幅、量比（成交量/20 日均量）、20 日波动率、5/20 日均线偏离、当日收益的截面分位、基准日收益、相对基准超额收益。标签为 `t → t+horizon` 相对沪深 300 超额收益的当日全市场截面分位（0~1）。训练/测试按**全局日期**切分并留出 `purge_gap`，标准化只用测试起点之前的特征拟合。
 
+### 概率输出与 walk-forward 验证（准确率评估）
+
+MSE 不能衡量选股胜率。概率模型用 `BCEWithLogitsLoss` 训练、sigmoid 输出「跑赢截面中位数 / 明天上涨」的概率，并给出方向准确率、相对多数类基线的提升、Brier skill、AUC、Rank IC/ICIR 与明确 `verdict`：
+
+```bash
+# 滚动扩展窗口样本外评估（每折只用起点前数据训练与标准化，支持 --compare 对比 linear/mlp/lstm）
+ai-stocks panel-walkforward --synthetic --compare --folds 4
+
+# 横截面概率模型：训练 → 评估 → 输出概率排序（加 --probability 即可）
+ai-stocks panel-train --probability --synthetic --data-dir ./data --epochs 5
+ai-stocks panel-evaluate --probability --synthetic --data-dir ./data
+ai-stocks panel-predict --probability --synthetic --data-dir ./data --top-k 5
+
+# 单股次日方向概率（601688）
+ai-stocks direction-train --symbol 601688 --data-dir ./data --epochs 20
+ai-stocks direction-evaluate --symbol 601688 --data-dir ./data
+ai-stocks direction-predict --symbol 601688 --data-dir ./data
+```
+
+`verdict` 判据（全部在样本外计算）：
+- `usable_edge`：方向准确率比多数类基线高 ≥2pp、`p ≤ 0.01`、Brier skill > 0、Rank IC > 0、ICIR ≥ 0.3 且 IC t 统计量 ≥ 1.96（单股方向模型不要求 IC）；
+- `weak_edge`：提升 ≥1pp、`p ≤ 0.05`、Brier skill > 0、Rank IC > 0、ICIR ≥ 0.2 且 IC t 统计量 ≥ 1.96（单股方向模型不要求 IC）；
+- `no_edge`：否则，并列出未达标原因。合成数据仅用于验证流程与无泄漏，不代表真实市场 alpha。
+
 ### KLineFM PIT 数据层
 
 `ai_stocks.klinefm` 提供 PIT 无穿越日线数据层：全市场含退市股 schema、交易日切分 + embargo、
@@ -121,16 +145,19 @@ handlers/    单股行情清洗、因果买卖点标注、训练区间归一化
     ↓
 datas/       单股序列构造 + 横截面面板（build_panel / PanelDataloader）、全局时间切分与 purge gap
     ↓
-moduls/      纯 nn.Module（LSTMModule / PriceModule / OperateModule / KlineModule）
+moduls/      纯 nn.Module（LSTMModule / PriceModule / OperateModule / KlineModule / ClassifierModule）
     ↓
 predictions/ 统一训练/评估/预测模板、按 symbol 或 pooled+配置隔离的原子 checkpoint
     ↓
-predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / CrossSectionPrediction / ai-stocks CLI
+predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / ai-stocks CLI
+klinefm/     PIT 无穿越日线数据层、PatchTST 主干与评估框架
+
+evaluation/  横切评估工具（供 predictions 与 CLI 调用）：方向准确率、Brier、Rank IC/ICIR、校准分箱、verdict 与 walk-forward
 ```
 
 两条并行链路：
-- **单股链路**（`StockHandler` → `StockDataloader` → `StockPrediction`）：一个股一个模型，适合单股研究；
-- **横截面链路**（`panel_data` → `build_panel` → `PanelDataloader` → `CrossSectionPrediction`）：全市场共享一个模型，适合选股打分，输出可横向排序。
+- **单股链路**（`StockHandler` → `StockDataloader` → `StockPrediction` / `StockDirectionPrediction`）：一个股一个模型，适合单股研究，可输出次日上涨概率；
+- **横截面链路**（`panel_data` → `build_panel` → `PanelDataloader` → `CrossSectionPrediction` / `CrossSectionProbabilityPrediction`）：全市场共享一个模型，适合选股打分，输出可横向排序的概率/分位分数。
 
 数据正确性约定：
 - 单股 `StockDataloader` 使用无量纲相对特征（日收益、振幅、量比、波动率、均线偏离），标签为**未来逐日收益率**而非绝对价格；`predict` 按涨跌停幅度裁剪逐日收益率后从最新收盘价还原价格，预测不会突破涨停/跌停板；
