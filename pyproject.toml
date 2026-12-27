@@ -6,6 +6,9 @@ authors = ["sunjuzhong <129019668+sunjuzhong@users.noreply.github.com>"]
 readme = "README.md"
 license = "MIT"
 
+[tool.poetry.scripts]
+ai-stocks = "ai_stocks.cli:main"
+
 [tool.poetry.dependencies]
 python = "^3.10"
 akshare = "^1.15.32"

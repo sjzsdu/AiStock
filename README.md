@@ -6,7 +6,32 @@
 
 ```bash
 pip install ai_stocks
+# 如需最新 master 的 CLI（PyPI 仅在 v* tag 发布）：
+pip install "git+https://github.com/sjzsdu/AiStock.git"
 ```
+
+## 命令行（CLI）
+
+安装后提供 `ai-stocks` 命令，按「先训练落盘 → 再加载模型评估/预测」的流程使用：
+
+```bash
+# 1) 训练并保存 checkpoint（默认留出 20% 测试集，按时间切分 + purge gap）
+ai-stocks train --symbol 601688 --data-dir ./data --epochs 20
+
+# 2) 加载同一 checkpoint 在留出测试集上评估（不重新训练）
+ai-stocks evaluate --symbol 601688 --data-dir ./data
+
+# 3) 加载同一 checkpoint，用最新窗口预测未来 horizon 个交易日收盘价（不重新训练）
+ai-stocks predict --symbol 601688 --data-dir ./data
+```
+
+常用选项：
+- `--device auto|cpu|cuda|mps`、`--seed`、`--sequence-length`、`--horizon`、`--test-ratio`、`--purge-gap`、`--batch-size`、`--data-dir`、`--checkpoint <path>`。
+- `train` 再次运行会**续训**已有 checkpoint；若要从头训练，删除旧 checkpoint 或用 `--checkpoint` 指定新路径。
+- `evaluate` / `predict` 必须与 `train` 使用相同的 loader 配置才能命中同一 checkpoint；也可用 `train` 输出的 `checkpoint=` 路径配合 `--checkpoint` 直接指定。
+- `train --fit-all` 用全部数据训练（不留测试集，无法诚实评估），之后可用 `predict --fit-all --checkpoint <path>` 预测。
+- `--synthetic` 使用确定性合成行情（无需外网数据），便于离线冒烟：`ai-stocks train --synthetic --data-dir ./data --epochs 2 && ai-stocks predict --synthetic --data-dir ./data`。
+- `ai-stocks eval` 是一键可复现的离线评估（合成数据：训练 → 评估 → 预测），适合快速验证环境，不是实盘模型训练入口。
 
 ## 快速开始
 
