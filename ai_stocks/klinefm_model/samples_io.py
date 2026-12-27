@@ -25,17 +25,20 @@ DATETIME_COLUMNS: tuple[str, ...] = ("trade_date", "delisted_date")
 STRING_COLUMNS: tuple[str, ...] = ("symbol", "industry_code")
 
 _TRUE_TEXTS = {"true", "1", "1.0", "yes", "y", "t"}
-_FALSE_TEXTS = {"false", "0", "0.0", "no", "n", "f", "", "nan", "none", "nat"}
+_FALSE_TEXTS = {"false", "0", "0.0", "no", "n", "f"}
 
 
 def _coerce_bool(series: pd.Series, name: str) -> pd.Series:
+    if series.isna().any():
+        raise ValueError(f"布尔列 {name} 存在缺失值，禁止静默填充")
     if pd.api.types.is_bool_dtype(series):
         return series.astype(bool)
     if pd.api.types.is_numeric_dtype(series):
         values = series.astype("Float64")
-        if values.isna().any():
-            values = values.fillna(0.0)
-        return values.astype(bool).astype(bool)
+        invalid = sorted({str(v) for v in values[~values.isin([0, 1])].unique()})
+        if invalid:
+            raise ValueError(f"布尔列 {name} 只允许 0/1，存在非法数值：{invalid[:5]}")
+        return values.astype(bool)
     normalized = series.astype(str).str.strip().str.lower()
     unknown = sorted(set(normalized.unique()) - _TRUE_TEXTS - _FALSE_TEXTS)
     if unknown:

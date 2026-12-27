@@ -29,6 +29,7 @@ from ai_stocks.klinefm_model.losses import (
 )
 from ai_stocks.klinefm_model.model import KLineFMModel
 from ai_stocks.klinefm_model.samples_io import load_bars_frame, normalize_bars_frame
+from ai_stocks.klinefm_model.trainer import _build_scheduler
 from ai_stocks.klinefm_model.evaluation import model_score_vector
 from ai_stocks.klinefm_eval.samples import LeakageAuditError
 
@@ -112,6 +113,22 @@ def test_config_validation_rejects_bad_values():
         TrainConfig(head_epochs=99, epochs=15)
     with pytest.raises(ValueError):
         load_experiment_config(path=None, overrides={"model": {"unknown_field": 1}})
+    with pytest.raises(ValueError, match="horizon=20"):
+        ExperimentConfig(
+            model=ModelConfig(horizons=(1, 5)),
+            train=TrainConfig(early_stop_metric="val_rankic_20d"),
+        )
+
+
+def test_scheduler_warmup_clamped_to_total_steps():
+    opt = torch.optim.SGD([torch.nn.Parameter(torch.ones(1))], lr=1.0)
+    scheduler = _build_scheduler(opt, total_steps=4, warmup_steps=100)
+    scales = []
+    for _ in range(4):
+        scales.append(scheduler.get_last_lr()[0])
+        opt.step()
+        scheduler.step()
+    assert scales == pytest.approx([0.25, 0.5, 0.75, 1.0])
 
 
 def test_json_config_overrides_and_unknown_section(tmp_path):
@@ -282,6 +299,46 @@ def test_samples_io_normalizes_and_roundtrips_csv(tmp_path):
         normalize_bars_frame(bars.drop(columns=["bench_close"]))
     with pytest.raises(FileNotFoundError):
         load_bars_frame(tmp_path / "missing.csv")
+
+
+@pytest.mark.parametrize("column", ("is_suspended", "limit_up", "limit_down"))
+@pytest.mark.parametrize("missing", ("", "nan", "none", np.nan, None, pd.NA))
+def test_samples_io_rejects_missing_bool_flags(tmp_path, column, missing):
+    bars = make_synthetic_bars(n_symbols=2, n_days=30, seed=3, start="2020-01-02")
+    raw = bars.copy()
+    raw[column] = raw[column].astype(object)
+    raw.loc[raw.index[0], column] = missing
+
+    # 缺失标志不能被静默转成 False（否则 leakage_audit 仅查 dtype 会放行）
+    with pytest.raises(ValueError, match=column):
+        normalize_bars_frame(raw)
+    csv_path = tmp_path / "missing_flag.csv"
+    raw.to_csv(csv_path, index=False)
+    with pytest.raises(ValueError, match=column):
+        load_bars_frame(csv_path)
+
+
+@pytest.mark.parametrize("bad_value", (2.0, -1.0, 0.5, "unknown", "yep"))
+def test_samples_io_rejects_invalid_bool_flag_values(bad_value):
+    bars = make_synthetic_bars(n_symbols=2, n_days=30, seed=3, start="2020-01-02")
+    raw = bars.copy()
+    raw["is_suspended"] = bad_value
+    with pytest.raises(ValueError, match="is_suspended"):
+        normalize_bars_frame(raw)
+
+
+def test_trade_flags_present_does_not_launder_missing_flags():
+    """leakage_audit 只校验 bool dtype，I/O 必须在入口拒绝缺失而非靠审计兜底。"""
+    bars = make_synthetic_bars(n_symbols=2, n_days=30, seed=3, start="2020-01-02")
+    raw = bars.copy()
+    raw["is_suspended"] = raw["is_suspended"].astype(object)
+    raw.loc[raw.index[0], "is_suspended"] = ""
+    with pytest.raises(ValueError, match="is_suspended"):
+        normalize_bars_frame(raw)
+
+    laundered = raw.copy()
+    laundered["is_suspended"] = laundered["is_suspended"].replace("", False).astype(bool)
+    assert klinefm_data.leakage_audit(laundered, klinefm_data.DataConfig())["trade_flags_present"]
 
 
 def test_model_score_vector_picks_primary_horizon():

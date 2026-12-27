@@ -250,7 +250,7 @@ class TrainingResult:
 
 def _build_scheduler(optimizer: torch.optim.Optimizer, total_steps: int, warmup_steps: int):
     total_steps = max(1, int(total_steps))
-    warmup = max(0, int(warmup_steps))
+    warmup = min(max(0, int(warmup_steps)), total_steps)
 
     def lr_lambda(step: int) -> float:
         if warmup > 0 and step < warmup:

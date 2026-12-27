@@ -141,6 +141,17 @@ class ExperimentConfig:
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
 
+    def __post_init__(self) -> None:
+        metric = self.train.early_stop_metric
+        if metric in ("val_rank_ic_mean", "val_icir"):
+            return
+        horizon = int(metric.rsplit("_", 1)[-1].removesuffix("d"))
+        if horizon not in self.model.horizons:
+            raise ValueError(
+                f"early_stop_metric={metric} 对应 horizon={horizon}，"
+                f"不在 model.horizons={self.model.horizons} 内"
+            )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "model": {k: _jsonable(v) for k, v in asdict(self.model).items()},
