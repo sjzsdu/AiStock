@@ -151,12 +151,12 @@ python -m ai_stocks.offline_eval --seed 42 --epochs 2 --data-dir ./data
 
 ## KLineFM 评估框架与朴素基线（P0）
 
-评估层位于 `ai_stocks/klinefm_eval/`，直接消费 `klinefm_data.py` 产出的 `(X, y, meta, label_spec)` 样本与标签，不重复实现数据/标签逻辑；仓库暂无 `klinefm_data.py` 时会要求用 `--data-module` 指定路径（待 WAN-492 数据层落地后可自动发现根目录文件）。
+评估层位于 `ai_stocks/klinefm_eval/`，直接消费生产数据层 `ai_stocks.klinefm.data`（`ai_stocks.klinefm`）产出的 `(X, y, meta, label_spec)` 样本与标签，不重复实现数据/标签逻辑；默认自动发现该模块，`--data-module <path>` 仅用于覆盖外部数据模块路径。`meta` 兼容生产结构化数组（`symbol` / `trade_date`）与 DataFrame/字典，日期缺失或为 `NaT` 时显式报错阻断。
 
 统一口径：
 - **信号指标**：逐日截面 Spearman RankIC、ICIR（`mean(IC)/std(IC)`，未年化）、正 IC 占比；按预测分分 `Q` 层后各层 `label` 均值、价差与单调性。
-- **组合回测**：信号日 `t` 收盘生成，**T+1 次日开盘成交**；单边成本默认 **10bps**，换手率 `Σ|w_new - w_old|`（双边成交名义/净值）；多头为最高分位等权满仓，多空为最高分位 `+1` / 最低分位 `-1`（总敞口 2）；停牌不交易，涨停不可买、跌停不可卖。
-- **Walk-forward**：每 **6 个月**滚动重训；每折用折前数据（含 embargo）重拟合标签阈值，OOS 预测拼接后统一算指标与回测，测试集不参与调参。
+- **组合回测**：信号日 `t` 收盘生成，**T+1 次日开盘成交**；单边成本默认 **10bps**，换手率 `Σ|w_new - w_old|`（双边成交名义/净值）；多头为最高分位等权满仓，多空为最高分位 `+1` / 最低分位 `-1`（总敞口 2）。停牌不交易，涨停不可买、跌停不可卖；停牌/退市当日无行情按最后收盘价估值、收益记 0，无法卖出则冻结持仓至可交易或回测结束；无法成交的仓位维持原权重并受可用资金上限约束。
+- **Walk-forward**：每 **6 个月**滚动重训；折内切分满足 `train_end=eval_start 前一日`、`val_end=eval_start`、`test_end=eval_end`，由数据层按 `train_end` 向前留出 embargo 并令 `test` 从 `eval_start` 开始；每折用折前数据（含 embargo）重拟合标签阈值，OOS 预测拼接后统一算指标与回测，测试集不参与调参；无样本的尾部短折记入 `skipped_folds`，不中断整轮评估。
 - **基线**：`buy_and_hold`（T+1 等权买入全体可交易股票并持有，不中途调仓；另报告基准指数买入持有）、`momentum_20d`（过去 20 日对数收益）、`reversal_5d`（过去 5 日收益取负）、`moving_average_cross`（MA5/MA20 - 1）。全部只用窗口 `X` 中 `t` 及之前的信息，同分按 symbol 稳定排序，固定 seed 下结果逐字节可复现。
 - **指标报告字段**：`rank_ic_mean`、`icir`、`quantile_monotonicity`、`quantile_spread`、`annualized_excess_return`、`max_drawdown`、`turnover`、`long_short_annualized_return` 等，完整定义写入 `report.json` 的 `meta.definitions`。
 
@@ -164,31 +164,37 @@ python -m ai_stocks.offline_eval --seed 42 --epochs 2 --data-dir ./data
 
 ```bash
 python -m ai_stocks.klinefm_eval --synthetic \
-  --synthetic-symbols 6 --synthetic-days 550 --eval-start 2020-07-01 --eval-end 2021-01-01 \
+  --synthetic-symbols 8 --synthetic-days 600 --eval-start 2020-07-01 --eval-end 2020-12-01 \
   --window-len 25 --horizons 5 --n-quantiles 3 --out-dir ./reports/klinefm_eval
 ```
 
-真实数据（`bars` 字段对齐 `klinefm_data.BARS_SCHEMA`，支持 CSV/Parquet）：
+真实数据（`bars` 字段对齐 `ai_stocks.klinefm.data.BARS_SCHEMA`，支持 CSV/Parquet）：
 
 ```bash
 python -m ai_stocks.klinefm_eval \
-  --data-module ./klinefm_data.py --bars ./data/klinefm_bars.csv \
+  --bars ./data/klinefm_bars.csv \
   --out-dir ./reports/klinefm_eval --strategies all \
   --cost-bps 10 --retrain-every-months 6 --holding-days 5
 ```
 
 输出固定为 `report.md`（人读模板：口径 / 分折 / 基线结果表 / 分层收益 / 指标定义）与 `report.json`（机读全量指标，可复现对比）。常用参数：`--eval-start/--eval-end`、`--horizon`、`--n-quantiles`、`--window-len/--horizons/--embargo-days`、`--seed`；`--save-bars` 可导出所用合成日线。不提供投资建议或实盘下单。
 
-直接消费 `klinefm_data.py` 输出的 Python 入口：
+直接消费生产数据层输出的 Python 入口：
 
 ```python
+from ai_stocks.klinefm.data import DataConfig
+from ai_stocks.klinefm.synthetic import make_synthetic_bars
 from ai_stocks.klinefm_eval import (
     SampleSet, BaselineSignalStrategy, signal_metrics, run_backtest,
     BacktestConfig, load_klinefm_data_module,
 )
 
-module = load_klinefm_data_module("./klinefm_data.py")
-cfg = module.DataConfig()
+module = load_klinefm_data_module()  # 自动发现 ai_stocks.klinefm.data
+cfg = DataConfig(
+    window_len=25, horizons=(5,), embargo_days=21,
+    train_end="2019-10-01", val_end="2020-01-01", test_end="2021-01-01",
+)
+bars = make_synthetic_bars(n_symbols=6, n_days=560, seed=42, start="2019-01-01")
 train = SampleSet.from_klinefm_output(module.generate_samples(bars, cfg, "train"), horizons=cfg.horizons)
 test = SampleSet.from_klinefm_output(
     module.generate_samples(bars, cfg, "test", label_spec=train.label_spec), horizons=cfg.horizons

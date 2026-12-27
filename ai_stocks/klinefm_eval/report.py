@@ -76,6 +76,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"持有/调仓间隔={bt.get('holding_days', '—')} 交易日，分位层数={bt.get('n_quantiles', '—')}"
     )
     lines.append(f"- 换手率定义：`{bt.get('turnover_definition', 'sum(|w_new - w_old|)')}`；多空：{bt.get('long_short', '—')}")
+    untradable = bt.get("untradable_handling")
+    if untradable:
+        lines.append(f"- 停牌/退市/涨跌停处置：{untradable}")
     lines.append(f"- 随机种子：{meta.get('seed', '—')}（固定种子下结果可复现）")
     audit = meta.get("leakage_audit") or {}
     if audit:
@@ -84,7 +87,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
     lines.append("## 2. Walk-forward 分折")
     lines.append("")
-    lines.append("| Fold | 评估开始 | 评估结束 | 训练截止 | 训练样本 | 评估样本 | 评估样本日期 |")
+    lines.append("| Fold | 评估开始 | 评估结束 | 训练截止（cfg.train_end，embargo 前） | 训练样本 | 评估样本 | 评估样本日期 |")
     lines.append("|---:|---|---|---|---:|---:|---|")
     for fold in wf.get("folds", []):
         lines.append(

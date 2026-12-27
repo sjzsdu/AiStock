@@ -1,6 +1,6 @@
-"""朴素基线信号：只使用 klinefm_data 编码窗口 X(L, 10) 中 t 及之前的信息。
+"""朴素基线信号：只使用 KLineFM 数据层编码窗口 X(L, 10) 中 t 及之前的信息。
 
-窗口编码约定（与 klinefm_data.BAR_FEATURES 对齐）：
+窗口编码约定（与 ai_stocks.klinefm.data.BAR_FEATURES 对齐）：
 - 通道 3 为 log(close / ref_close)，ref_close 为窗口首日复权收盘价；
 - 同一窗口内各日共享 ref_close，因此通道 3 的差分即对数收益。
 """

@@ -1,4 +1,4 @@
-"""KLineFM 评估与回测层：消费 klinefm_data.py 的样本/标签，提供统一指标、朴素基线、walk-forward 与报告。
+"""KLineFM 评估与回测层：消费 ai_stocks.klinefm.data 的样本/标签，提供统一指标、朴素基线、walk-forward 与报告。
 
 仅用于量化研究，不构成投资建议，不做实盘下单。
 """

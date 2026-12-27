@@ -24,7 +24,7 @@ from .samples import (
 )
 
 SIGNAL_DEFINITIONS = {
-    "rank_ic_mean": "逐日截面 Spearman(score, label) 的均值；label 为 klinefm_data 的 excess 标签",
+    "rank_ic_mean": "逐日截面 Spearman(score, label) 的均值；label 为 KLineFM 数据层的 excess 标签",
     "icir": "rank_ic_mean / rank_ic_std（日频，未年化）",
     "label_quantile_means": "按 score 分 Q 层后各层 label 均值（低→高）",
     "label_monotonicity": "层序号与层 label 均值的 Spearman 相关",
@@ -91,7 +91,8 @@ def plan_walk_forward_folds(
                 index=index,
                 eval_start=cursor,
                 eval_end=next_cursor,
-                train_boundary=cursor,
+                # 折内 cfg.train_end 取 eval_start 前一日，保证 train_end < val_end < test_end
+                train_boundary=cursor - pd.Timedelta(days=1),
                 embargo_days=int(embargo_days),
             )
         )
@@ -101,11 +102,22 @@ def plan_walk_forward_folds(
 
 
 def _fold_cfg(cfg: Any, fold: WalkForwardFold) -> Any:
+    """构造折内切分配置：train_end=eval_start-1d, val_end=eval_start, test_end=eval_end。
+
+    生产 DataConfig 要求 train_end < val_end < test_end；time_split 会从 train_end
+    再向前留出 embargo 个交易日，val 在两者之间为空，test 从 eval_start 开始。
+    """
     if not is_dataclass(cfg):
         raise TypeError("cfg 需为 klinefm_data.DataConfig dataclass 实例")
-    start_str = fold.eval_start.strftime("%Y-%m-%d")
-    end_str = fold.eval_end.strftime("%Y-%m-%d")
-    return replace(cfg, train_end=start_str, val_end=start_str, test_end=end_str)
+    train_end = fold.train_boundary.strftime("%Y-%m-%d")
+    val_end = fold.eval_start.strftime("%Y-%m-%d")
+    test_end = fold.eval_end.strftime("%Y-%m-%d")
+    return replace(cfg, train_end=train_end, val_end=val_end, test_end=test_end)
+
+
+def _is_empty_split_error(exc: ValueError) -> bool:
+    message = str(exc)
+    return "未生成任何样本" in message or "need at least one array" in message
 
 
 def _cfg_to_dict(cfg: Any) -> dict[str, Any]:
@@ -195,15 +207,33 @@ def evaluate_strategies(
             continue
 
         fold_cfg = _fold_cfg(cfg, fold)
-        train_set = generate_samples(module, bars, fold_cfg, "train", horizons=horizons)
+        try:
+            train_set = generate_samples(
+                module, bars, fold_cfg, "train", horizons=horizons, audit=False
+            )
+        except ValueError as exc:
+            if not _is_empty_split_error(exc):
+                raise
+            skipped.append({"fold": fold.index, "reason": f"训练样本为空：{exc}"})
+            continue
         if len(train_set) < min_train_samples:
             skipped.append({"fold": fold.index, "reason": "训练样本不足"})
             continue
-        eval_set = generate_samples(
-            module, bars, fold_cfg, "test",
-            label_spec=train_set.label_spec,
-            horizons=horizons,
-        )
+        try:
+            eval_set = generate_samples(
+                module,
+                bars,
+                fold_cfg,
+                "test",
+                label_spec=train_set.label_spec,
+                horizons=horizons,
+                audit=False,
+            )
+        except ValueError as exc:
+            if not _is_empty_split_error(exc):
+                raise
+            skipped.append({"fold": fold.index, "reason": f"评估样本为空：{exc}"})
+            continue
         if len(eval_set) == 0:
             skipped.append({"fold": fold.index, "reason": "评估样本为空"})
             continue
@@ -334,6 +364,10 @@ def evaluate_strategies(
                 "turnover_definition": "sum(|w_new - w_old|)",
                 "long_short": "top +1 / bottom -1 (gross 2)",
                 "annualization": 252,
+                "untradable_handling": (
+                    "停牌/退市：无当日行情按最后收盘价估值、收益记 0，无法卖出则冻结持仓至可交易或回测结束；"
+                    "涨跌停：涨停不可买、跌停不可卖，无法成交仓位维持原权重并受可用资金上限约束"
+                ),
             },
             "data_config": _cfg_to_dict(cfg),
             "leakage_audit": audit_result,
