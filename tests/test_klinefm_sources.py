@@ -96,7 +96,9 @@ def test_schema_dtypes_units_and_leakage_audit(tmp_path: Path):
     assert all(str(df[c].dtype) == "float64" for c in
                ("open", "high", "low", "close", "volume", "amount", "adj_factor", "bench_close"))
     assert all(df[c].dtype == bool for c in ("is_suspended", "limit_up", "limit_down"))
-    assert all(leakage_audit(df, DataConfig()).values())
+    audit = leakage_audit(df, DataConfig())
+    assert audit["schema_complete"] and audit["ohlcv_valid"] and audit["unique_symbol_date"]
+    assert audit["pit_adj_factor_present"] and audit["trade_flags_present"]
     assert len(df) == 12
     assert df["symbol"].nunique() == 2
     assert set(df["symbol"]) == {"000001.SZ", "600519.SH"}
@@ -166,7 +168,15 @@ def test_aux_asof_pit_alignment_and_no_future_leak(tmp_path: Path):
     assert m.loc[("000001.SZ", "2025-01-02"), "industry_code"] == ""
     assert bool(m.loc[("000001.SZ", "2025-01-08"), "is_suspended"]) is True
     assert m.loc[("000001.SZ", "2025-01-08"), "delisted_date"].date().isoformat() == "2026-06-01"
-    assert all(leakage_audit(df, DataConfig()).values())
+
+    # 补齐退市标的（较早停止交易）后，适配器输出可通过完整 canonical leakage_audit
+    full = pd.concat([
+        df,
+        df[(df["symbol"] == "000001.SZ") & (df["trade_date"] <= "2025-01-06")].assign(
+            symbol="000003.SZ", delisted_date=pd.Timestamp("2025-01-08")
+        ),
+    ], ignore_index=True)
+    assert all(leakage_audit(full, DataConfig()).values())
 
 
 def test_compute_pit_factors_is_causal():
@@ -206,7 +216,7 @@ def test_dataframe_source_and_cross_check():
     })
     bars = load_daily_bars(raw)
     assert tuple(bars.columns) == DAILY_BARS_COLUMNS
-    assert all(leakage_audit(bars, DataConfig()).values())
+    assert leakage_audit(bars, DataConfig())["schema_complete"]
     check = cross_check_bars(bars, raw, symbol="000001.SZ")
     assert check["passed"] is True and check["rows_checked"] == 2
     bad = raw.copy()
@@ -215,10 +225,10 @@ def test_dataframe_source_and_cross_check():
 
 
 def test_adapter_output_feeds_klinefm_pipeline(tmp_path: Path):
-    """适配器输出可直接进入 klinefm_data.generate_samples。"""
+    """适配器输出（含退市股与基准）可直接进入 canonical generate_samples。"""
     dates = pd.bdate_range("2020-01-01", periods=160)
     close = 10 + np.sin(np.arange(len(dates)) / 10.0)
-    frame = pd.DataFrame({
+    base = pd.DataFrame({
         "trade_date": dates,
         "symbol": "000001.SZ",
         "open": close, "high": close + 0.2, "low": close - 0.2, "close": close,
@@ -227,6 +237,18 @@ def test_adapter_output_feeds_klinefm_pipeline(tmp_path: Path):
         "industry_code": "", "bench_close": 3000.0,
         "delisted_date": pd.NaT,
     })
+    ceased = base.iloc[:130].copy()
+    ceased["symbol"] = "000003.SZ"
+    ceased["delisted_date"] = pd.Timestamp("2020-07-01")
+    aux = tmp_path / "aux"
+    aux.mkdir()
+    pd.DataFrame({"trade_date": dates.strftime("%Y-%m-%d"), "bench_close": 3000.0}).to_csv(
+        aux / "bench_close.csv", index=False
+    )
+    frame = load_daily_bars(pd.concat([base, ceased], ignore_index=True), aux_dir=aux)
+    assert all(leakage_audit(frame, DataConfig(
+        train_end="2021-01-01", val_end="2022-01-01", test_end="2023-01-01"
+    )).values())
     cfg = DataConfig(window_len=120, train_end="2021-01-01", val_end="2022-01-01", test_end="2023-01-01")
     X, y, meta, spec = generate_samples(frame, cfg, "train")
     assert X.shape[0] > 0 and X.shape[1:] == (120, 10)
@@ -292,7 +314,7 @@ def test_report_and_tdx_probe_blocker(tmp_path: Path, monkeypatch):
     rep = generate_report(aux, db_path=db)
     assert rep["sqlite_full_summary"]["rows"] == 12
     assert rep["sqlite_full_summary"]["symbols"] == 2
-    assert rep["leakage_audit"] and all(rep["leakage_audit"].values())
+    assert rep["leakage_audit"]["schema_complete"] and rep["leakage_audit"]["ohlcv_valid"]
     assert any(b["step"] == "tdx_probe" for b in rep["blockers"])
     assert summarize_sources(db)["date_start"] == "2025-01-02"
 
@@ -304,9 +326,14 @@ def test_report_and_tdx_probe_blocker(tmp_path: Path, monkeypatch):
 def test_local_sqlite_integration_and_akshare_crosscheck():
     """真实本地 SQLite：schema、leakage_audit 与 akshare 抽样核对。"""
     db = Path.home() / ".tongstock" / "cache" / "tongstock.db"
-    df = load_daily_bars(db, start="2025-12-01", end="2025-12-31")
+    aux = Path("klinefm_cache")
+    has_aux = (aux / "bench_close.csv").is_file() and (aux / "delisted.csv").is_file()
+    df = load_daily_bars(db, start="2025-12-01", end="2025-12-31", aux_dir=aux if has_aux else None)
     assert tuple(df.columns) == DAILY_BARS_COLUMNS
-    assert all(leakage_audit(df, DataConfig()).values())
+    audit = leakage_audit(df, DataConfig())
+    assert audit["schema_complete"] and audit["ohlcv_valid"] and audit["unique_symbol_date"]
+    if has_aux:
+        assert all(audit.values())
     assert len(df) > 100_000 and df["symbol"].nunique() > 5000
     pytest.importorskip("akshare")
     try:

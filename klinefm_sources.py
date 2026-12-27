@@ -514,6 +514,7 @@ def load_daily_bars(
 
     if df.empty:
         return _finalize(df, provenance)
+    df["trade_date"] = pd.to_datetime(df["trade_date"]).astype("datetime64[ns]")
 
     # 外部 PIT 复权因子覆盖（优先级高于恒等因子）
     adj_aux = _load_aux(aux, "adj_factor.csv")
