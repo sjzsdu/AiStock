@@ -27,8 +27,8 @@ def _add_common_args(parser, with_model_args=True):
                         help="训练/推理设备（默认 auto）")
     parser.add_argument("--synthetic", action="store_true",
                         help="使用确定性合成行情，不访问外部数据源")
-    parser.add_argument("--synthetic-rows", type=int, default=160,
-                        help="合成行情行数（默认 160，仅 --synthetic 时生效）")
+    parser.add_argument("--synthetic-rows", type=int, default=400,
+                        help="合成行情行数（默认 400，仅 --synthetic 时生效；增大窗口长度时需相应增加）")
     if with_model_args:
         parser.add_argument("--sequence-length", type=int, default=90, help="输入窗口长度（默认 90）")
         parser.add_argument("--horizon", type=int, default=5, help="预测未来交易日数（默认 5）")
