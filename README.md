@@ -78,8 +78,8 @@ ai-stocks direction-predict 601688 --data-dir ./data
 ```
 
 `verdict` 判据（全部在样本外计算）：
-- `usable_edge`：方向准确率比多数类基线高 ≥2pp、`p ≤ 0.01`、Brier skill > 0、Rank IC > 0 且 ICIR ≥ 0.3（单股方向模型不要求 IC）；
-- `weak_edge`：提升 ≥1pp、`p ≤ 0.05`、Brier skill > 0 且 Rank IC > 0；
+- `usable_edge`：方向准确率比多数类基线高 ≥2pp、`p ≤ 0.01`、Brier skill > 0、Rank IC > 0、ICIR ≥ 0.3 且 IC t 统计量 ≥ 1.96（单股方向模型不要求 IC）；
+- `weak_edge`：提升 ≥1pp、`p ≤ 0.05`、Brier skill > 0、Rank IC > 0、ICIR ≥ 0.2 且 IC t 统计量 ≥ 1.96（单股方向模型不要求 IC）；
 - `no_edge`：否则，并列出未达标原因。合成数据仅用于验证流程与无泄漏，不代表真实市场 alpha。
 
 ### KLineFM PIT 数据层
@@ -154,6 +154,7 @@ moduls/      纯 nn.Module（LSTMModule / PriceModule / OperateModule / KlineMod
 predictions/ 统一训练/评估/预测模板、按 symbol 或 pooled+配置隔离的原子 checkpoint
     ↓
 predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / 概率预测器 / ai-stocks CLI
+klinefm/     PIT 无穿越日线数据层、PatchTST 主干与评估框架
 
 evaluation/  横切评估工具（供 predictions 与 CLI 调用）：方向准确率、Brier、Rank IC/ICIR、校准分箱、verdict 与 walk-forward
 ```
