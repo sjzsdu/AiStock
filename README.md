@@ -33,6 +33,27 @@ ai-stocks predict --symbol 601688 --data-dir ./data
 - `--synthetic` 使用确定性合成行情（无需外网数据），便于离线冒烟：`ai-stocks train --synthetic --data-dir ./data --epochs 2 && ai-stocks predict --synthetic --data-dir ./data`。
 - `ai-stocks eval` 是一键可复现的离线评估（合成数据：训练 → 评估 → 预测），适合快速验证环境，不是实盘模型训练入口。
 
+### 横截面池化模型（推荐用于选股）
+
+全市场股票共享**一个模型**，按全局交易日期对齐、使用无量纲相对特征，输出可直接横向比较的截面分位打分：
+
+```bash
+# 1) 训练一个共享模型，评估留出测试集 MSE 与截面 Rank IC
+ai-stocks panel-train --symbols 601688,000001,600519 --data-dir ./data --epochs 10
+
+# 2) 加载同一 checkpoint 评估（不重训）
+ai-stocks panel-evaluate --symbols 601688,000001,600519 --data-dir ./data
+
+# 3) 加载同一 checkpoint，输出最新一日全股票打分排序
+ai-stocks panel-predict --symbols 601688,000001,600519 --data-dir ./data --top-k 10
+
+# 离线冒烟（无需外网行情，20 只合成股票 400 个交易日）
+ai-stocks panel-train --synthetic --data-dir ./data --epochs 5
+ai-stocks panel-predict --synthetic --data-dir ./data --top-k 5
+```
+
+特征（9 维，均只用 t 及之前的数据）：日收益率、振幅、量比（成交量/20 日均量）、20 日波动率、5/20 日均线偏离、当日收益的截面分位、基准日收益、相对基准超额收益。标签为 `t → t+horizon` 相对沪深 300 超额收益的当日全市场截面分位（0~1）。训练/测试按**全局日期**切分并留出 `purge_gap`，标准化只用测试起点之前的特征拟合。
+
 ## 快速开始
 
 单只股票（默认挂载 `stock` 预测器，输出未来 5 个交易日收盘价）：
@@ -73,16 +94,20 @@ sp.show_predicts(percent=5)
 依赖方向单一，禁止下层反向导入包根：
 
 ```
-handlers/    行情清洗、因果买卖点标注、训练区间归一化
+handlers/    单股行情清洗、因果买卖点标注、训练区间归一化
     ↓
-datas/       序列构造、按时间切分 + purge gap、MinMaxScaler、DataLoader
+datas/       单股序列构造 + 横截面面板（build_panel / PanelDataloader）、全局时间切分与 purge gap
     ↓
 moduls/      纯 nn.Module（LSTMModule / PriceModule / OperateModule / KlineModule）
     ↓
-predictions/ 统一训练/评估/预测模板、按 symbol+配置隔离的原子 checkpoint
+predictions/ 统一训练/评估/预测模板、按 symbol 或 pooled+配置隔离的原子 checkpoint
     ↓
-predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor
+predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / CrossSectionPrediction / ai-stocks CLI
 ```
+
+两条并行链路：
+- **单股链路**（`StockHandler` → `StockDataloader` → `StockPrediction`）：一个股一个模型，适合单股研究；
+- **横截面链路**（`panel_data` → `build_panel` → `PanelDataloader` → `CrossSectionPrediction`）：全市场共享一个模型，适合选股打分，输出可横向排序。
 
 数据正确性约定：
 - 标签只依赖 `t` 时刻及之前的数据：峰谷买卖点由 trailing window 因果判定，无未来函数；
