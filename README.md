@@ -30,7 +30,7 @@ ai-stocks predict --symbol 601688 --data-dir ./data
 - `train` 再次运行会**续训**已有 checkpoint；若要从头训练，删除旧 checkpoint 或用 `--checkpoint` 指定新路径。
 - `evaluate` / `predict` 必须与 `train` 使用相同的 loader 配置才能命中同一 checkpoint；也可用 `train` 输出的 `checkpoint=` 路径配合 `--checkpoint` 直接指定。
 - `train --fit-all` 用全部数据训练（不留测试集，无法诚实评估），之后可用 `predict --fit-all --checkpoint <path>` 预测。
-- `--synthetic` 使用确定性合成行情（无需外网数据），便于离线冒烟：`ai-stocks train --synthetic --data-dir ./data --epochs 2 && ai-stocks predict --synthetic --data-dir ./data`。
+- `--synthetic` 使用确定性合成行情（无需外网数据，默认 400 行，可用 `--synthetic-rows` 调整），便于离线冒烟：`ai-stocks train --synthetic --data-dir ./data --epochs 2 && ai-stocks predict --synthetic --data-dir ./data`。
 - `ai-stocks eval` 是一键可复现的离线评估（合成数据：训练 → 评估 → 预测），适合快速验证环境，不是实盘模型训练入口。
 
 ### 横截面池化模型（推荐用于选股）
