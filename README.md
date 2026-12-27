@@ -158,6 +158,30 @@ pytest
 
 `tests/` 全部离线运行，注入合成行情与模型加载器，不依赖外网数据源；包含离线评估入口的可复现性测试。
 
+## KLineFM PIT 日线数据源与回补
+
+`ai_stocks/klinefm/data.py` 定义 `daily_bars` schema 与 `leakage_audit`；`klinefm_sources.py` 提供只读 TongStock SQLite 适配器；`klinefm_backfill.py` 提供全市场回补入口。
+
+```python
+from ai_stocks.klinefm import DataConfig, leakage_audit
+from klinefm_sources import load_daily_bars
+
+bars = load_daily_bars("tongstock_sqlite", start="2025-12-01", end="2025-12-31",
+                       aux_dir="./klinefm_cache")
+assert all(leakage_audit(bars, DataConfig()).values())
+print(bars.attrs["source_report"])
+```
+
+回补（断点续传；失败写入 `blockers.json`，不伪造数据）：
+
+```bash
+python -m klinefm_backfill backfill --aux-dir ./klinefm_cache --steps bench,delist,tdx_probe
+python -m klinefm_backfill backfill --aux-dir ./klinefm_cache --steps factors --symbols 600519 000001
+python -m klinefm_backfill report --aux-dir ./klinefm_cache --output ./klinefm_cache/coverage_report.json
+```
+
+口径：TongStock `kline` 的 volume（手）与 amount（百元）统一 ×100 转为股/元；`adj_factor` 为 PIT 累计后复权因子（仅用已公告且除权日 <= t 的事件）；静态 `stockinfo.industry` 不作为 PIT 行业使用。SQLite 只读打开，不会修改原库。
+
 ## 免责声明
 
 本项目仅用于量化研究，预测结果不构成投资建议；模型输出不保证收益，实盘前请独立完成样本外验证与风险评估。
