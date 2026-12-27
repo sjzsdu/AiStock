@@ -253,27 +253,54 @@ pytest
 
 ## KLineFM PIT 日线数据源与回补
 
-`ai_stocks/klinefm/data.py` 定义 `daily_bars` schema 与 `leakage_audit`；`klinefm_sources.py` 提供只读 TongStock SQLite 适配器；`klinefm_backfill.py` 提供全市场回补入口。
+`ai_stocks/klinefm/data.py` 定义 `daily_bars` schema 与 `leakage_audit`；`klinefm_sources.py` 提供只读 TongStock SQLite 适配器与 canonical cache 加载器；`klinefm_backfill.py` 提供全市场回补、抽样核对与导出入口。
+
+### 统一数据路径（canonical source）
+
+- **唯一训练/评估真相源**：回补目录 `klinefm_cache/`（默认 `./klinefm_cache`），包含 `bars/{symbol}.csv` 全市场日线、`adj_factor.csv`（按 symbol 分片 `adj_factor_parts/` 流式合并）PIT 累计复权因子、`bench_close.csv`、`delisted.csv`、`factors_manifest.json` 覆盖清单、`factor_verification.json`、`coverage_report.json`、`blockers.json`。
+- **TongStock SQLite 只读原始种子**：仅作为回补时的回退收盘价来源；本机快照只有 27 只代码，不能单独作为全市场训练真相源，也绝不会被写入。
+- **评估层与模型层消费同一份 canonical 数据**：先 `export` 出带完整 `BARS_SCHEMA` 的 `daily_bars.csv`（默认剔除 `blocked_symbols`，导出前强制校验 `leakage_audit` 全绿）；评估层 `python -m ai_stocks.klinefm_eval --bars ./klinefm_cache/daily_bars.csv ...` 与模型层 `load_daily_bars("cache", aux_dir="./klinefm_cache")` 读取同一份 bars，不经手两套数据加工。
 
 ```python
 from ai_stocks.klinefm import DataConfig, leakage_audit
-from klinefm_sources import load_daily_bars
+from klinefm_sources import load_daily_bars, filter_trainable_bars, coverage_report
 
-bars = load_daily_bars("tongstock_sqlite", start="2025-12-01", end="2025-12-31",
+bars = load_daily_bars("cache", start="2025-12-01", end="2025-12-31",
                        aux_dir="./klinefm_cache")
 assert all(leakage_audit(bars, DataConfig()).values())
-print(bars.attrs["source_report"])
+report = coverage_report(bars)
+print(report["missing_fields"], report["trainable"], report["blocked_symbols"])
+trainable = filter_trainable_bars(bars)  # 剔除 PIT 因子未覆盖/受阻断的标的
 ```
 
-回补（断点续传；失败写入 `blockers.json`，不伪造数据）：
+### 回补、抽样核对与导出
 
 ```bash
+# 1) 基准指数、退市名单、TDX 探测（失败如实写入 blockers.json，不伪造数据）
 python -m klinefm_backfill backfill --aux-dir ./klinefm_cache --steps bench,delist,tdx_probe
-python -m klinefm_backfill backfill --aux-dir ./klinefm_cache --steps factors --symbols 600519 000001
+# 2) 全市场 PIT 因子 + Sina 日线缓存（自动枚举 stockinfo + delisted；按 symbol 断点续传，可并发）
+python -m klinefm_backfill backfill --aux-dir ./klinefm_cache --steps factors --workers 8 --sleep 0.1
+# 3) 抽样核对因子跳变与除权除息事件一致（公告日 <= 除权日，跳变比例 = 理论除权比）
+python -m klinefm_backfill verify-factors --aux-dir ./klinefm_cache --limit 10
+# 4) 覆盖率与降级字段报告（含训练区间 2011-01-01 ~ 2026-01-01 因子覆盖率）
 python -m klinefm_backfill report --aux-dir ./klinefm_cache --output ./klinefm_cache/coverage_report.json
+# 5) 导出评估层/模型层共用的 daily_bars.csv（窗口按需收窄；默认剔除 blocked_symbols，导出前校验 leakage_audit 全绿）
+python -m klinefm_backfill export --aux-dir ./klinefm_cache \
+  --output ./klinefm_cache/daily_bars.csv --start 2025-01-01 --end 2025-12-31
 ```
 
-口径：TongStock `kline` 的 volume（手）与 amount（百元）统一 ×100 转为股/元；`adj_factor` 为 PIT 累计后复权因子（仅用已公告且除权日 <= t 的事件）；静态 `stockinfo.industry` 不作为 PIT 行业使用。SQLite 只读打开，不会修改原库。
+`--symbols 600519 000001 --force` 可只重跑指定标的；`--limit N` 限制数量；`--factor-start 2010-01-01` 控制因子分片起始日期（空串为全历史）。
+
+### 口径与显式降级字段
+
+- `adj_factor`：PIT 累计后复权因子，事件来自 akshare 分红送转 + 配股（公告日 <= 除权日且除权日 <= t 才生效）；训练区间覆盖不足 100% 时 `provenance.pit_factor_coverage < 1`，`degraded_fields.adj_factor` 标 `partial`/`missing` 并触发 `RuntimeWarning`，缺失标的列入 `blocked_symbols`，`filter_trainable_bars` 可将其剔除出训练。
+- `volume`/`amount`：TongStock `kline` 的 volume（手）与 amount（百元）统一 ×100 转为股/元。
+- `bench_close`：基准指数收盘 asof 对齐，缺失时标 `partial`/`missing`。
+- `delisted_date`：来自交易所退市名单；窗口内不含退市股或 aux 未命中时标 `missing`（幸存者偏差审计将失败）。
+- `industry_code`：**missing**。静态 `stockinfo.industry` 不是 PIT，严禁使用；需提供带生效日期的 `industry_pit.csv` 才会启用。
+- `is_suspended`：**missing**。当前无历史停牌/ST 状态表（`security_status.csv`），仅对已观测 bar 置 False；TDX xdxr 通道探测不可达。
+- `limit_flags`：**derived**。由前收盘价与板块涨跌停规则因果推导，**并非交易所原始标志**，未按历史板块规则日期切换（`degraded_fields.limit_flags` 标 `derived` 并告警）。
+- 空窗口（无交易行）返回完整 `BARS_SCHEMA` 空 DataFrame；所有降级均通过 `provenance.degraded_fields` + `RuntimeWarning` 显式暴露，不静默伪装成真实 PIT。`coverage_report` 输出 `missing_fields`/`degraded_fields`/`warnings`/`trainable`/`blocked_symbols`。
 
 ## 免责声明
 

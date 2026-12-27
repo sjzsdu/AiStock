@@ -12,13 +12,17 @@
 - ``industry_code`` 只从 PIT 行业表读取；stockinfo.industry 是静态快照，禁止当作 PIT 使用。
 - 停牌/涨跌停：默认用当日 bar 与同股上一根 bar 因果推导涨跌停；
   停牌只能由 PIT 状态表提供，未观测的交易日不凭空补 bar。
+- 降级绝不静默：adj_factor / industry_code / is_suspended / bench_close 任一缺失或部分覆盖时，
+  在 provenance.degraded_fields 与 provenance.warnings 中显式标注并触发 RuntimeWarning；
+  provenance.pit_factor_coverage < 1 时同时列出未覆盖标的（blocked_symbols），可据此阻断入训。
 """
 
 from __future__ import annotations
 
 import sqlite3
+import warnings
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -253,24 +257,51 @@ def _asof_join(
     return values, covered
 
 
+def _degrade(
+    provenance: Dict[str, Any],
+    field: str,
+    status: str,
+    detail: str,
+    *,
+    warn: bool = True,
+) -> None:
+    """记录字段降级状态（missing/partial），并按需触发显式告警，避免静默默认值。"""
+    degraded = provenance.setdefault("degraded_fields", {})
+    degraded[field] = {"status": status, "detail": detail}
+    provenance.setdefault("gaps", {})[field] = f"degraded({status}): {detail}"
+    if warn:
+        msg = f"[klinefm][{field}] {status}: {detail}"
+        provenance.setdefault("warnings", []).append(msg)
+        warnings.warn(msg, RuntimeWarning, stacklevel=3)
+
+
+def _clear_degrade(provenance: Dict[str, Any], field: str) -> None:
+    provenance.get("degraded_fields", {}).pop(field, None)
+    provenance.get("gaps", {}).pop(field, None)
+
+
 def _finalize(df: pd.DataFrame, provenance: Dict[str, Any]) -> pd.DataFrame:
+    """补齐完整 schema 与 dtype；空窗口也必须返回带全列的空 DataFrame。"""
+    out = df.copy()
+    for col in DAILY_BARS_COLUMNS:
+        if col not in out.columns:
+            if col in _NUMERIC:
+                out[col] = np.nan
+            elif col in ("is_suspended", "limit_up", "limit_down"):
+                out[col] = False
+            elif col in ("symbol", "industry_code"):
+                out[col] = ""
+            else:  # trade_date / delisted_date
+                out[col] = pd.NaT
     for col in _NUMERIC:
-        if col not in df.columns:
-            df[col] = np.nan
-        df[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
+        out[col] = pd.to_numeric(out[col], errors="coerce").astype("float64")
     for col in ("is_suspended", "limit_up", "limit_down"):
-        if col not in df.columns:
-            df[col] = False
-        df[col] = df[col].fillna(False).astype(bool)
+        out[col] = out[col].fillna(False).astype(bool)
     for col in ("symbol", "industry_code"):
-        if col not in df.columns:
-            df[col] = ""
-        df[col] = df[col].fillna("").astype(str)
-    if "delisted_date" not in df.columns:
-        df["delisted_date"] = pd.NaT
-    df["delisted_date"] = pd.to_datetime(df["delisted_date"], errors="coerce").astype("datetime64[ns]")
-    df["trade_date"] = pd.to_datetime(df["trade_date"]).astype("datetime64[ns]")
-    out = df[list(DAILY_BARS_COLUMNS)].sort_values(["symbol", "trade_date"]).reset_index(drop=True)
+        out[col] = out[col].fillna("").astype(str)
+    for col in ("trade_date", "delisted_date"):
+        out[col] = pd.to_datetime(out[col], errors="coerce").astype("datetime64[ns]")
+    out = out[list(DAILY_BARS_COLUMNS)].sort_values(["symbol", "trade_date"]).reset_index(drop=True)
     out.attrs["provenance"] = provenance
     out.attrs["source_report"] = coverage_report(out, source=provenance.get("source", "unknown"))
     return out
@@ -306,18 +337,44 @@ def coverage_report(
             non_default[c] = non_null[c]
     provenance = dict(bars.attrs.get("provenance", {}))
     gaps = provenance.get("gaps", {})
+    degraded_fields = dict(provenance.get("degraded_fields", {}))
     missing_fields = list(missing_columns) + [
-        col for col, note in gaps.items() if "missing" in str(note).lower() or "identity" in str(note).lower()
+        col for col, note in gaps.items()
+        if any(k in str(note).lower() for k in ("missing", "identity", "degraded"))
     ]
+    missing_fields.extend(degraded_fields.keys())
+    pit_cov = provenance.get("pit_factor_coverage")
+    if pit_cov is None and "adj_factor" in bars.columns:
+        s = bars["adj_factor"]
+        pit_cov = float((s.notna() & np.isfinite(s) & (s > 0)).mean()) if len(s) else 0.0
+    blocked = list(provenance.get("pit_factor_uncovered_symbols", []))
+    # derived / 容忍的 missing 降级只作提示，不阻断入训；真正的门禁是 schema、PIT 因子覆盖与 blocked
+    blocking_degraded = {
+        field for field, info in degraded_fields.items()
+        if field == "adj_factor" or (isinstance(info, dict) and info.get("status") == "blocked")
+    }
+    trainable = bool(
+        len(bars)
+        and not missing_columns
+        and not blocked
+        and not blocking_degraded
+        and pit_cov is not None
+        and pit_cov >= 1.0
+    )
     report: Dict[str, Any] = {
         "source": source,
         "rows": int(len(bars)),
         "symbols": int(bars["symbol"].nunique()) if "symbol" in bars.columns else 0,
-        "date_start": str(bars["trade_date"].min().date()) if len(bars) else None,
-        "date_end": str(bars["trade_date"].max().date()) if len(bars) else None,
+        "date_start": str(bars["trade_date"].min().date()) if len(bars) and bars["trade_date"].notna().any() else None,
+        "date_end": str(bars["trade_date"].max().date()) if len(bars) and bars["trade_date"].notna().any() else None,
         "columns": list(bars.columns),
         "missing_columns": missing_columns,
         "missing_fields": sorted(set(missing_fields)),
+        "pit_factor_coverage": None if pit_cov is None else float(pit_cov),
+        "blocked_symbols": blocked,
+        "degraded_fields": degraded_fields,
+        "warnings": list(provenance.get("warnings", [])),
+        "trainable": trainable,
         "non_null_ratio": non_null,
         "non_default_ratio": non_default,
         "provenance": provenance,
@@ -326,6 +383,22 @@ def coverage_report(
     if extra:
         report.update(extra)
     return report
+
+
+def pit_factor_blocked_symbols(bars: pd.DataFrame) -> List[str]:
+    """返回 PIT 复权因子未全覆盖的标的列表；训练前可据此剔除。"""
+    prov = bars.attrs.get("provenance", {})
+    return list(prov.get("pit_factor_uncovered_symbols", []))
+
+
+def filter_trainable_bars(bars: pd.DataFrame) -> pd.DataFrame:
+    """剔除 PIT 因子覆盖不完整的标的，只保留可训练 universe。"""
+    blocked = set(pit_factor_blocked_symbols(bars))
+    if not blocked:
+        return bars
+    out = bars[~bars["symbol"].isin(blocked)].copy()
+    out.attrs.update(bars.attrs)
+    return out
 
 
 def _normalize_external(df: pd.DataFrame) -> pd.DataFrame:
@@ -439,10 +512,14 @@ def load_daily_bars(
     provenance: Dict[str, Any] = {
         "source": str(source),
         "gaps": {},
+        "degraded_fields": {},
+        "warnings": [],
         "aux_dir": str(aux) if aux else None,
     }
+    caller_provided = isinstance(resolved, pd.DataFrame)
+    caller_cols = set(resolved.columns) if caller_provided else set()
 
-    if isinstance(resolved, pd.DataFrame):
+    if caller_provided:
         df = resolved.copy()
         if s is not None or e is not None:
             dates = pd.to_datetime(df["trade_date"])
@@ -466,16 +543,17 @@ def load_daily_bars(
         files = sorted(bar_dir.glob("*.csv")) + sorted(bar_dir.glob("*.parquet"))
         if not files:
             raise FileNotFoundError(f"回补缓存为空: {bar_dir}")
-        frames = [pd.read_csv(f) if f.suffix == ".csv" else pd.read_parquet(f) for f in files]
+        frames = []
+        for f in files:
+            part = pd.read_csv(f) if f.suffix == ".csv" else pd.read_parquet(f)
+            if not part.empty:
+                part["trade_date"] = pd.to_datetime(part["trade_date"], errors="coerce")
+                if s is not None:
+                    part = part[part["trade_date"] >= s]
+                if e is not None:
+                    part = part[part["trade_date"] <= e]
+            frames.append(part)
         df = pd.concat(frames, ignore_index=True)
-        if s is not None or e is not None:
-            dates = pd.to_datetime(df["trade_date"])
-            mask = pd.Series(True, index=df.index)
-            if s is not None:
-                mask &= dates >= s
-            if e is not None:
-                mask &= dates <= e
-            df = df[mask]
         if syms:
             df = df[df["symbol"].isin(set(syms))]
         provenance["gaps"]["pit_factor_source"] = "cache"
@@ -502,37 +580,109 @@ def load_daily_bars(
         if db_delist:
             df["delisted_date"] = df["symbol"].map(db_delist)
         else:
-            provenance["gaps"]["delisted_date"] = "missing (stockinfo.delist_date 全为空)"
-        if pit_factors is not None:
+            df["delisted_date"] = pd.NaT
+        if pit_factors is not None and not pit_factors.empty:
             df = df.drop(columns=["adj_factor"], errors="ignore")
-            df = pd.merge(df, pit_factors, on=["symbol", "trade_date"], how="left")
-            df["adj_factor"] = df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
-            provenance["gaps"]["pit_factor_source"] = "sqlite.adjustment_factor.cum_backward"
+            df["adj_factor"], ratio, uncovered = _apply_pit_factor_frame(df, pit_factors)
+            provenance["pit_factor_source"] = "sqlite.adjustment_factor.cum_backward"
+            provenance["pit_factor_coverage"] = ratio
+            provenance["pit_factor_uncovered_symbols"] = uncovered
+            if ratio < 1.0:
+                _degrade(
+                    provenance, "adj_factor", "partial",
+                    f"sqlite.adjustment_factor 仅覆盖 {ratio:.2%} 行；"
+                    f"{len(uncovered)} 只标的缺失，缺失部分回退恒等因子 1.0（不可当真实 PIT 因子）",
+                )
+            else:
+                _clear_degrade(provenance, "adj_factor")
         else:
             df["adj_factor"] = 1.0
-            provenance["gaps"]["adj_factor"] = "missing (adjustment_factor/xdxr_event 均为 0 行)，使用恒等因子 1.0"
+            uncovered = sorted(df["symbol"].unique().tolist())
+            provenance["pit_factor_source"] = "fallback_identity"
+            provenance["pit_factor_coverage"] = 0.0
+            provenance["pit_factor_uncovered_symbols"] = uncovered
+            _degrade(
+                provenance, "adj_factor", "missing",
+                "adjustment_factor/xdxr_event 均为 0 行，adj_factor 回退恒等因子 1.0（不可当真实 PIT 因子）",
+            )
 
     if df.empty:
         return _finalize(df, provenance)
     df["trade_date"] = pd.to_datetime(df["trade_date"]).astype("datetime64[ns]")
+    if "symbol" not in df.columns:
+        df["symbol"] = ""
+    df["symbol"] = df["symbol"].map(lambda c: _normalize_symbol(str(c)))
 
-    # 外部 PIT 复权因子覆盖（优先级高于恒等因子）
+    # 外部 PIT 复权因子覆盖（优先级高于恒等因子与 SQLite 调整表）
     adj_aux = _load_aux(aux, "adj_factor.csv")
     if adj_aux is not None and "adj_factor" in adj_aux.columns:
         df = df.drop(columns=["adj_factor"], errors="ignore")
-        df["adj_factor"], ratio = _asof_join(df, adj_aux, "adj_factor", by_symbol=True)
-        df["adj_factor"] = df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
-        provenance["gaps"]["pit_factor_source"] = "aux.adj_factor.csv"
+        df["adj_factor"], ratio, uncovered = _apply_pit_factor_frame(df, adj_aux)
+        provenance["pit_factor_source"] = "aux.adj_factor.csv"
         provenance["pit_factor_coverage"] = ratio
-        provenance["gaps"].pop("adj_factor", None)
+        provenance["pit_factor_uncovered_symbols"] = uncovered
+        if ratio < 1.0:
+            sample = ", ".join(uncovered[:5])
+            _degrade(
+                provenance, "adj_factor", "partial",
+                f"aux.adj_factor.csv 仅覆盖 {ratio:.2%} 行；{len(uncovered)} 只标的缺失"
+                f"（如 {sample}），缺失部分回退恒等因子 1.0（不可当真实 PIT 因子），"
+                "应通过 blocked_symbols 阻断入训",
+            )
+        else:
+            _clear_degrade(provenance, "adj_factor")
+            provenance["gaps"].pop("adj_factor", None)
+    elif "adj_factor" not in df.columns or df["adj_factor"].isna().all():
+        prov_src = provenance.get("pit_factor_source", "")
+        if prov_src != "fallback_identity":
+            df["adj_factor"] = np.nan
+            uncovered = sorted(df["symbol"].unique().tolist())
+            provenance["pit_factor_source"] = "missing"
+            provenance["pit_factor_coverage"] = 0.0
+            provenance["pit_factor_uncovered_symbols"] = uncovered
+            _degrade(
+                provenance, "adj_factor", "missing",
+                "未提供 aux.adj_factor.csv，且当前数据源无 PIT 复权因子",
+            )
+    elif caller_provided:
+        values = pd.to_numeric(df["adj_factor"], errors="coerce")
+        valid = values.notna() & np.isfinite(values) & (values > 0)
+        ratio = float(valid.mean()) if len(df) else 0.0
+        covered_by_sym = valid.groupby(df["symbol"]).mean()
+        uncovered = sorted(covered_by_sym[covered_by_sym < 1.0].index.tolist())
+        provenance["pit_factor_coverage"] = ratio
+        provenance["pit_factor_uncovered_symbols"] = uncovered
+        if ratio < 1.0:
+            _degrade(
+                provenance, "adj_factor", "partial",
+                f"调用方提供的 adj_factor 仅 {ratio:.2%} 有效；{len(uncovered)} 只标的缺失",
+            )
+        else:
+            _clear_degrade(provenance, "adj_factor")
 
     # 基准指数收盘（asof 对齐；当日收盘价在 EOD 可知，无未来信息）
     bench_aux = _load_aux(aux, "bench_close.csv")
-    df["bench_close"], bench_ratio = _asof_join(df, bench_aux, "bench_close", by_symbol=False)
-    if bench_aux is None:
-        provenance["gaps"]["bench_close"] = "missing (需回补基准指数，例如 sh000001)"
-    else:
+    if bench_aux is not None and "bench_close" in bench_aux.columns:
+        df["bench_close"], bench_ratio = _asof_join(df, bench_aux, "bench_close", by_symbol=False)
         provenance["bench_close_coverage"] = bench_ratio
+        if bench_ratio < 1.0:
+            _degrade(
+                provenance, "bench_close", "partial",
+                f"aux.bench_close.csv 仅覆盖 {bench_ratio:.2%} 行，缺失日期 bench_close 为空",
+            )
+        else:
+            _clear_degrade(provenance, "bench_close")
+    elif "bench_close" in df.columns and pd.to_numeric(df["bench_close"], errors="coerce").notna().any():
+        vals = pd.to_numeric(df["bench_close"], errors="coerce")
+        bench_ratio = float((vals.notna() & np.isfinite(vals) & (vals > 0)).mean()) if len(df) else 0.0
+        provenance["bench_close_coverage"] = bench_ratio
+        if bench_ratio < 1.0:
+            _degrade(provenance, "bench_close", "partial", f"调用方 bench_close 仅 {bench_ratio:.2%} 有效")
+    else:
+        if "bench_close" not in df.columns:
+            df["bench_close"] = np.nan
+        provenance["bench_close_coverage"] = 0.0
+        _degrade(provenance, "bench_close", "missing", "需回补基准指数 bench_close（例如 sh000001）")
 
     # 退市日期（仅用于 universe / 幸存者偏差审计，不作为特征）
     delist_aux = _load_aux(aux, "delisted.csv")
@@ -540,42 +690,100 @@ def load_daily_bars(
         dmap = dict(zip(delist_aux["symbol"], pd.to_datetime(delist_aux["delisted_date"], errors="coerce")))
         if "delisted_date" not in df.columns:
             df["delisted_date"] = pd.NaT
-        existing = df["delisted_date"]
+        existing = pd.to_datetime(df["delisted_date"], errors="coerce")
         df["delisted_date"] = existing.fillna(df["symbol"].map(dmap))
-        provenance["gaps"].pop("delisted_date", None)
         provenance["delisted_symbols_in_aux"] = int(len(dmap))
+    if "delisted_date" not in df.columns:
+        df["delisted_date"] = pd.NaT
+    df["delisted_date"] = pd.to_datetime(df["delisted_date"], errors="coerce")
+    if df["delisted_date"].notna().any():
+        _clear_degrade(provenance, "delisted_date")
+    else:
+        _degrade(
+            provenance, "delisted_date", "missing",
+            "当前窗口内 delisted_date 全为空（无退市股或 delisted.csv 未命中），幸存者偏差审计将失败",
+        )
 
     # PIT 行业分类：静态 stockinfo.industry 严禁使用，只接受带日期的 PIT 表
     ind_aux = _load_aux(aux, "industry_pit.csv")
-    df["industry_code"], ind_ratio = _asof_join(df, ind_aux, "industry_code", by_symbol=True)
-    if ind_aux is None:
+    if ind_aux is None or "industry_code" not in ind_aux.columns:
         df["industry_code"] = ""
-        provenance["gaps"]["industry_code"] = "missing (stockinfo.industry 为静态快照，不作 PIT)"
+        provenance["industry_coverage"] = 0.0
+        _degrade(
+            provenance, "industry_code", "missing",
+            "无 PIT 行业表 industry_pit.csv（stockinfo.industry 为静态快照，不作 PIT）；industry_code 回退空串",
+        )
     else:
-        df["industry_code"] = df["industry_code"].fillna("").astype(str)
+        vals, ind_ratio = _asof_join(df, ind_aux, "industry_code", by_symbol=True)
+        df["industry_code"] = vals.fillna("").astype(str)
         provenance["industry_coverage"] = ind_ratio
+        if ind_ratio < 1.0:
+            _degrade(
+                provenance, "industry_code", "partial",
+                f"industry_pit.csv 仅覆盖 {ind_ratio:.2%} 行；缺失日期 industry_code 回退空串",
+            )
+        else:
+            _clear_degrade(provenance, "industry_code")
 
     # PIT 停牌/ST 状态（来自 security_status.csv）
     status_aux = _load_aux(aux, "security_status.csv")
     st_symbols: set[str] = set()
-    if status_aux is not None:
-        if "is_suspended" in status_aux.columns:
-            susp, susp_ratio = _asof_join(df, status_aux, "is_suspended", by_symbol=True)
-            df["is_suspended"] = susp.fillna(0).astype(float) > 0.5
-            provenance["suspended_flag_coverage"] = susp_ratio
-        if "status" in status_aux.columns:
-            st_rows = status_aux[status_aux["status"].astype(str).str.contains("st", case=False, na=False)]
-            st_symbols = set(st_rows["symbol"].unique())
-    if "is_suspended" not in df.columns:
-        df["is_suspended"] = False
-    if status_aux is None:
-        provenance["gaps"]["is_suspended"] = (
-            "missing PIT 状态表；仅对已观测 bar 置 False，停牌日需 security_status_history 回补"
-        )
+    if status_aux is not None and "status" in status_aux.columns:
+        st_rows = status_aux[status_aux["status"].astype(str).str.contains("st", case=False, na=False)]
+        st_symbols = set(st_rows["symbol"].unique())
+    if status_aux is not None and ("is_suspended" in status_aux.columns or "status" in status_aux.columns):
+        if "is_suspended" not in status_aux.columns:
+            status_aux = status_aux.assign(
+                is_suspended=status_aux["status"].astype(str).str.contains("停牌|suspend", case=False, na=False)
+            )
+        susp, susp_ratio = _asof_join(df, status_aux, "is_suspended", by_symbol=True)
+        df["is_suspended"] = susp.fillna(0).astype(float) > 0.5
+        provenance["suspended_flag_coverage"] = susp_ratio
+        if susp_ratio < 1.0:
+            _degrade(
+                provenance, "is_suspended", "partial",
+                f"security_status.csv 仅覆盖 {susp_ratio:.2%} 行；未观测日期按未停牌处理，停牌状态不可当作完整 PIT",
+            )
+        else:
+            _clear_degrade(provenance, "is_suspended")
+    else:
+        if caller_provided and "is_suspended" in caller_cols:
+            provenance["suspended_flag_coverage"] = 1.0
+            _clear_degrade(provenance, "is_suspended")
+        else:
+            if "is_suspended" not in df.columns:
+                df["is_suspended"] = False
+            provenance["suspended_flag_coverage"] = 0.0
+            _degrade(
+                provenance, "is_suspended", "missing",
+                "无 PIT 状态表 security_status.csv；仅对已观测 bar 置 False，停牌日未覆盖",
+            )
 
     df = _derive_limit_flags(df, st_symbols or None)
-    provenance["gaps"]["limit_flags"] = "causal_derived_from_prev_close_and_board_rule"
+    _degrade(
+        provenance,
+        "limit_flags",
+        "derived",
+        "涨跌停由前收盘价与板块规则因果推导，未按历史板块规则日期切换，非交易所原始标志",
+    )
     return _finalize(df, provenance)
+
+
+def _apply_pit_factor_frame(
+    df: pd.DataFrame, aux_df: pd.DataFrame
+) -> Tuple[pd.Series, float, List[str]]:
+    """as-of 对齐 PIT 因子；返回 (因子列, 真实覆盖率, 未覆盖标的)。"""
+    aux_df = aux_df.copy()
+    aux_df["trade_date"] = pd.to_datetime(aux_df["trade_date"]).astype("datetime64[ns]")
+    aux_df["symbol"] = aux_df["symbol"].map(lambda c: _normalize_symbol(str(c)))
+    # _asof_join 已按日期 backward 对齐；不能再按输入行序 ffill，否则乱序输入会把未来因子回填到除权日前
+    raw, _ = _asof_join(df, aux_df, "adj_factor", by_symbol=True)
+    raw = pd.Series(raw, index=df.index)
+    covered = raw.notna()
+    ratio = float(covered.mean()) if len(df) else 0.0
+    per_symbol = covered.groupby(df["symbol"]).mean()
+    uncovered = sorted(per_symbol[per_symbol < 1.0].index.tolist())
+    return raw.fillna(1.0).astype("float64"), ratio, uncovered
 
 
 def summarize_sources(
@@ -605,6 +813,12 @@ def summarize_sources(
                 "SELECT sum(row_count), count(DISTINCT code), min(first_date), max(last_date) "
                 "FROM kline_sync_state WHERE ktype = 9 AND status = 'ok'"
             ).fetchone()
+            if not kline or kline[0] is None:
+                # 精简快照没有同步状态记录，退回按 kline 聚合
+                kline = con.execute(
+                    "SELECT count(*), count(DISTINCT code), min(date), max(date) "
+                    "FROM kline WHERE ktype = 9"
+                ).fetchone()
         else:
             kline = con.execute(
                 f"SELECT count(*), count(DISTINCT code), min(date), max(date) FROM kline WHERE {where}",
