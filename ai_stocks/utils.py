@@ -23,6 +23,14 @@ def is_a_share(stock_code):
     return False
 
 
+def daily_limit_ratio(symbol):
+    """A 股单日涨跌幅限制（不含 ST 的 5% 特殊规则，可用 limit_ratio 覆盖）。"""
+    code = str(symbol).zfill(6)
+    if code.startswith(("300", "301", "688", "689")):
+        return 0.20
+    return 0.10
+
+
 def gpu_info():
     import torch
     # 获取可用的 GPU 数量
