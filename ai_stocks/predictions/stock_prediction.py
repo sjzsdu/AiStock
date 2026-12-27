@@ -6,6 +6,7 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from ai_stocks.config import DEFAULT_DATA_DIR
 from ai_stocks.datas import StockDataloader
 from ai_stocks.moduls import PriceModule
+from ai_stocks.utils import daily_limit_ratio
 from .base_prediction import BasePrediction, checkpoint_path
 
 
@@ -13,9 +14,10 @@ class StockPrediction(BasePrediction):
     name = "stock"
 
     def __init__(self, symbol, loader_kwargs=None, model_kwargs=None, opt_kwargs=None,
-                 sch_kwargs=None, handler=None, file=None, **kwargs):
+                 sch_kwargs=None, handler=None, file=None, limit_ratio=None, **kwargs):
         data_dir = kwargs.pop("data_dir", DEFAULT_DATA_DIR)
         self.symbol = symbol
+        self.limit_ratio = daily_limit_ratio(symbol) if limit_ratio is None else float(limit_ratio)
         loader = StockDataloader(symbol, handler=handler, **(loader_kwargs or {}))
         model_kwargs = dict(model_kwargs or {})
         opt_kwargs = dict(opt_kwargs or {})
@@ -38,24 +40,26 @@ class StockPrediction(BasePrediction):
                          optimizer=optimizer, scheduler=scheduler, file=file, **kwargs)
 
     def format_output(self, output, label):
-        if label is not None and label.ndim == 3:
-            label = label.squeeze(-1)
         return output, label
 
     def evaluate_output(self, output, label):
         return self.regression_mse(output, label)
 
     def predict(self):
+        """预测逐日收益率，按涨跌停幅度裁剪后从最新收盘价还原价格。"""
         self.model.eval()
         with torch.no_grad():
             inputs, _ = next(iter(self.loader.get_recent_loader()))
-            output = self.model(inputs.to(self.device))
-            self.vals = np.asarray(
-                self.loader.inverse_transform_labels(inputs[0, :, 1].cpu().numpy().reshape(-1, 1))
-            ).ravel()
-            self.predicts = np.asarray(
-                self.loader.inverse_transform_labels(output[0].cpu().numpy().reshape(-1, 1))
-            ).ravel()
+            returns = self.model(inputs.to(self.device))[0].cpu().numpy().ravel()
+            clipped = np.clip(returns, -self.limit_ratio, self.limit_ratio)
+            prices = []
+            cur = float(self.loader.last_close)
+            for r in clipped:
+                cur *= 1 + float(r)
+                prices.append(cur)
+            self.vals = self.loader.recent_closes()
+            self.predicts = np.asarray(prices, dtype=np.float64)
+            self.predicted_returns = clipped
         return self
 
     def grow_percent(self):

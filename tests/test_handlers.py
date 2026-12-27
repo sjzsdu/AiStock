@@ -80,17 +80,16 @@ def test_stock_loader_normalization_ignores_test_rows():
     first_test_row = _first_test_feature_row(loader)
     assert loader.split_plan["train_data_end"] <= first_test_row
 
-    base_stats = (handler.max_price, handler.min_price, handler.price_scale, dict(handler.other_scales))
-    base_train_close = loader.data.iloc[:first_test_row]["收盘"].to_numpy().copy()
+    base_train_features = loader.data.iloc[:first_test_row][loader.feature_cols].to_numpy().copy()
 
     mutated = ohlcv.copy()
     mutated.loc[first_test_row:, ["开盘", "收盘", "最高", "最低"]] *= 5.0
     mutated_handler = StockHandler("601688", stock_data=FakeStockData(mutated))
     mutated_loader = StockDataloader("601688", handler=mutated_handler, **kwargs)
 
-    assert (mutated_handler.max_price, mutated_handler.min_price,
-            mutated_handler.price_scale, dict(mutated_handler.other_scales)) == base_stats
-    np.testing.assert_allclose(mutated_loader.data.iloc[:first_test_row]["收盘"].to_numpy(), base_train_close)
+    np.testing.assert_allclose(
+        mutated_loader.data.iloc[:first_test_row][loader.feature_cols].to_numpy(), base_train_features
+    )
 
 
 def test_price_loader_normalization_ignores_test_rows():

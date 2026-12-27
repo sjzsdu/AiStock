@@ -13,5 +13,6 @@ data
 .DS_Store
 nohup.out
 .venv/
+.data_cache/
 *.pth.tmp
 *.json.tmp
