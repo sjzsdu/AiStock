@@ -1,0 +1,41 @@
+"""KLineFM PIT 日线数据层。"""
+
+from .data import (
+    BAR_FEATURES,
+    BARS_SCHEMA,
+    REQUIRED_BARS_COLUMNS,
+    DataConfig,
+    FittedLabelSpec,
+    KLineWindowDataset,
+    LeakageAuditError,
+    build_klinefm_datasets,
+    build_labels,
+    dataset_stats,
+    default_cfg_for_bars,
+    encode_window,
+    generate_samples,
+    leakage_audit,
+    pit_adjusted_close,
+    require_leakage_audit,
+    time_split,
+)
+
+__all__ = [
+    "BAR_FEATURES",
+    "BARS_SCHEMA",
+    "REQUIRED_BARS_COLUMNS",
+    "DataConfig",
+    "FittedLabelSpec",
+    "KLineWindowDataset",
+    "LeakageAuditError",
+    "build_klinefm_datasets",
+    "build_labels",
+    "dataset_stats",
+    "default_cfg_for_bars",
+    "encode_window",
+    "generate_samples",
+    "leakage_audit",
+    "pit_adjusted_close",
+    "require_leakage_audit",
+    "time_split",
+]
