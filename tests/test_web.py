@@ -43,7 +43,7 @@ def test_web_end_to_end(tmp_path):
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         status, body = _request(base, "/")
-        assert status == 200 and "AiStock 本地工作台" in body
+        assert status == 200 and "AiStock 股价预测" in body
 
         status, body = _request(base, "/api/config")
         assert status == 200 and json.loads(body)["synthetic"] is True
@@ -111,6 +111,26 @@ def test_web_rejects_bad_input(tmp_path):
         assert _request(base, "/api/history?limit=9999")[0] == 400
         assert _request(base, "/api/tasks", {"action": "watchlist", "symbols": ["../etc"]})[0] == 400
         assert _request(base, "/api/tasks/no-such-id")[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_web_predict_auto_train(tmp_path):
+    server = create_server(host="127.0.0.1", port=0, data_dir=tmp_path, synthetic=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        status, body = _request(base, "/api/tasks", {
+            "action": "predict", "symbol": "601688", "epochs": 1, "auto_train": True,
+        })
+        assert status == 202
+        task = _wait_task(base, json.loads(body)["task_id"])
+        assert task["status"] == "done", task
+        assert len(task["result"]["predicted_prices"]) == 5
+        assert "up_probability" in task["result"]
     finally:
         server.shutdown()
         server.server_close()
