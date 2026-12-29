@@ -196,6 +196,58 @@ def predict_direction(symbol, config=None):
     return prediction.predict_probability()
 
 
+def history(symbol, config=None, limit=60):
+    """返回最近 limit 根日 K（原始价格，不归一化），供 Web K 线图展示。"""
+    config = config or ServiceConfig()
+    df = _handler(symbol, config, days=config.days).origin
+    cols = ["日期", "开盘", "收盘", "最高", "最低", "成交量"]
+    rows = [
+        {
+            "date": str(row["日期"]),
+            "open": round(float(row["开盘"]), 4),
+            "close": round(float(row["收盘"]), 4),
+            "high": round(float(row["最高"]), 4),
+            "low": round(float(row["最低"]), 4),
+            "volume": round(float(row["成交量"]), 2),
+        }
+        for _, row in df[cols].tail(limit).iterrows()
+    ]
+    return {
+        "symbol": symbol,
+        "daily_limit_ratio": config.limit_ratio or daily_limit_ratio(symbol),
+        "bars": rows,
+    }
+
+
+def walkforward(config=None, symbols=None, synthetic=True, compare=True,
+                initial_train=60, fold_dates=40, epochs=6, folds=3, top_k=5):
+    """滚动扩展窗口样本外评估，可对比 linear / mlp / lstm 三种网络头。"""
+    from ai_stocks.datas.panel import build_panel
+    from ai_stocks.evaluation import walk_forward_evaluate
+    from ai_stocks.panel_data import ChinaStockPanelProvider, SyntheticPanelProvider
+
+    config = config or ServiceConfig()
+    synthetic = synthetic or not symbols
+    if synthetic:
+        provider = SyntheticPanelProvider(n_symbols=20, n_days=400, seed=config.seed)
+        syms = provider.symbols
+    else:
+        provider = ChinaStockPanelProvider(days=config.days)
+        syms = [s.strip() for s in symbols.split(",") if s.strip()]
+    panel = build_panel(syms, provider.symbol_frame, provider.benchmark_frame, horizon=config.horizon)
+    heads = ["linear", "mlp", "lstm"] if compare else [config.head]
+    results = {}
+    for head in heads:
+        result = walk_forward_evaluate(
+            panel, sequence_length=config.sequence_length, horizon=config.horizon,
+            initial_train=initial_train, fold_dates=fold_dates, epochs=epochs,
+            head=head, batch_size=config.batch_size, seed=config.seed,
+            top_k=top_k, max_folds=folds,
+        )
+        results[head] = {k: v for k, v in result.items() if k != "calibration_bins"}
+    return {"synthetic": synthetic, "n_symbols": len(syms), "results": results}
+
+
 def list_models(data_dir=None):
     data_dir = Path(data_dir or DEFAULT_DATA_DIR)
     files = sorted(data_dir.rglob("*.pth")) if data_dir.exists() else []

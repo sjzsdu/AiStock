@@ -71,6 +71,23 @@ def test_web_end_to_end(tmp_path):
         ev = _wait_task(base, json.loads(body)["task_id"])
         assert ev["status"] == "done" and "test_mse" in ev["result"]["price"]
 
+        status, body = _request(base, "/api/history?symbol=601688&limit=30")
+        assert status == 200
+        hist = json.loads(body)
+        assert len(hist["bars"]) == 30 and hist["daily_limit_ratio"] == 0.10
+        assert set(hist["bars"][0]) == {"date", "open", "close", "high", "low", "volume"}
+
+        status, body = _request(base, "/api/tasks", {
+            "action": "watchlist", "symbol": "601688",
+            "symbols": ["601688", "600000"], "epochs": 1,
+        })
+        assert status == 202
+        wl = _wait_task(base, json.loads(body)["task_id"])
+        assert wl["status"] == "done"
+        items = {row["symbol"]: row for row in wl["result"]["items"]}
+        assert len(items["601688"]["predicted_prices"]) == 5
+        assert "error" in items["600000"]
+
         status, body = _request(base, "/api/models")
         assert status == 200
         models = json.loads(body)
@@ -91,6 +108,8 @@ def test_web_rejects_bad_input(tmp_path):
         assert _request(base, "/api/tasks", {"action": "predict", "symbol": "../etc"})[0] == 400
         assert _request(base, "/api/tasks", {"action": "predict", "epochs": 999})[0] == 400
         assert _request(base, "/api/predict?symbol=..%2Fetc")[0] == 400
+        assert _request(base, "/api/history?limit=9999")[0] == 400
+        assert _request(base, "/api/tasks", {"action": "watchlist", "symbols": ["../etc"]})[0] == 400
         assert _request(base, "/api/tasks/no-such-id")[0] == 404
     finally:
         server.shutdown()
@@ -98,6 +117,29 @@ def test_web_rejects_bad_input(tmp_path):
         thread.join(timeout=5)
 
 
-def test_cli_exposes_web_subcommand():
+def test_web_walkforward_compare(tmp_path):
+    server = create_server(host="127.0.0.1", port=0, data_dir=tmp_path, synthetic=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        status, body = _request(base, "/api/tasks", {
+            "action": "walkforward", "symbol": "601688", "epochs": 2, "folds": 2, "compare": True,
+        })
+        assert status == 202
+        task = _wait_task(base, json.loads(body)["task_id"], timeout=120)
+        assert task["status"] == "done", task
+        result = task["result"]
+        assert set(result["results"]) == {"linear", "mlp", "lstm"}
+        assert result["results"]["linear"]["verdict"] in ("no_edge", "weak_edge", "usable_edge")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_cli_exposes_web_and_desktop_subcommands():
     args = build_parser().parse_args(["web", "--port", "8123"])
     assert args.command == "web" and args.port == 8123 and args.host == "127.0.0.1"
+    desk = build_parser().parse_args(["desktop", "--width", "1024"])
+    assert desk.command == "desktop" and desk.width == 1024 and desk.port == 0

@@ -29,7 +29,9 @@ def _json_safe(value):
     return value
 
 
-def _run_action(action, symbol, epochs, config):
+def _run_action(action, options, config):
+    symbol = options["symbol"]
+    epochs = options["epochs"]
     if action == "predict":
         return services.predict(symbol, config, auto_train=False, epochs=epochs)
     if action == "train":
@@ -44,6 +46,20 @@ def _run_action(action, symbol, epochs, config):
         except services.CheckpointMissingError as exc:
             direction = {"error": str(exc)}
         return {"price": price, "direction": direction}
+    if action == "watchlist":
+        rows = []
+        for sym in options["symbols"]:
+            try:
+                rows.append(services.predict(sym, config, auto_train=False, epochs=epochs))
+            except services.CheckpointMissingError as exc:
+                rows.append({"symbol": sym, "error": str(exc)})
+        return {"items": rows}
+    if action == "walkforward":
+        return services.walkforward(
+            config, symbols=options.get("symbols"), synthetic=options.get("synthetic", True),
+            compare=options.get("compare", True), epochs=epochs,
+            folds=options.get("folds", 3), top_k=options.get("top_k", 5),
+        )
     raise ValueError(f"未知 action: {action}")
 
 
@@ -58,13 +74,14 @@ class TaskManager:
         self._worker = threading.Thread(target=self._loop, daemon=True)
         self._worker.start()
 
-    def submit(self, action, symbol, epochs):
+    def submit(self, action, options):
         task_id = uuid.uuid4().hex[:12]
         with self._lock:
             self._tasks[task_id] = {
-                "task_id": task_id, "status": "queued", "action": action, "symbol": symbol,
+                "task_id": task_id, "status": "queued", "action": action,
+                "symbol": options["symbol"],
             }
-        self._queue.put((task_id, action, symbol, epochs))
+        self._queue.put((task_id, action, options))
         return self._tasks[task_id]
 
     def get(self, task_id):
@@ -73,11 +90,11 @@ class TaskManager:
 
     def _loop(self):
         while True:
-            task_id, action, symbol, epochs = self._queue.get()
+            task_id, action, options = self._queue.get()
             with self._lock:
                 self._tasks[task_id]["status"] = "running"
             try:
-                result = _run_action(action, symbol, epochs, self.config)
+                result = _run_action(action, options, self.config)
                 with self._lock:
                     self._tasks[task_id].update(status="done", result=_json_safe(result))
             except Exception as exc:
@@ -127,6 +144,12 @@ def make_handler(manager, config):
                     return self._send_json(services.list_models(config.data_dir))
                 if parsed.path == "/api/predict":
                     return self._send_json(services.predict(self._query_symbol(), config))
+                if parsed.path == "/api/history":
+                    qs = parse_qs(parsed.query)
+                    limit = int((qs.get("limit") or ["60"])[0])
+                    if not 5 <= limit <= 500:
+                        raise ValueError("limit 须在 5~500 之间")
+                    return self._send_json(services.history(self._query_symbol(), config, limit=limit))
                 if parsed.path.startswith("/api/tasks/"):
                     task_id = parsed.path.rsplit("/", 1)[-1]
                     task = manager.get(task_id)
@@ -149,7 +172,7 @@ def make_handler(manager, config):
                     return self._send_json({"error": "请求体为空或过大"}, status=400)
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
                 action = payload.get("action", "predict")
-                if action not in ("predict", "train", "evaluate"):
+                if action not in ("predict", "train", "evaluate", "watchlist", "walkforward"):
                     return self._send_json({"error": f"未知 action: {action}"}, status=400)
                 symbol = str(payload.get("symbol", "601688")).strip()
                 if not SYMBOL_RE.match(symbol):
@@ -157,7 +180,21 @@ def make_handler(manager, config):
                 epochs = int(payload.get("epochs", 10))
                 if not 1 <= epochs <= 100:
                     return self._send_json({"error": "epochs 须在 1~100 之间"}, status=400)
-                return self._send_json(manager.submit(action, symbol, epochs), status=202)
+                symbols = payload.get("symbols")
+                if symbols is not None:
+                    if not isinstance(symbols, list) or len(symbols) > 30:
+                        return self._send_json({"error": "symbols 须为不超过 30 项的列表"}, status=400)
+                    symbols = [str(s).strip() for s in symbols]
+                    if not all(SYMBOL_RE.match(s) for s in symbols):
+                        return self._send_json({"error": "股票代码不合法"}, status=400)
+                options = {
+                    "symbol": symbol, "epochs": epochs, "symbols": symbols,
+                    "synthetic": bool(payload.get("synthetic", config.synthetic)),
+                    "compare": bool(payload.get("compare", True)),
+                    "folds": max(1, min(10, int(payload.get("folds", 3)))),
+                    "top_k": max(1, min(20, int(payload.get("top_k", 5)))),
+                }
+                return self._send_json(manager.submit(action, options), status=202)
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 return self._send_json({"error": f"请求参数错误: {exc}"}, status=400)
 

@@ -114,7 +114,21 @@ ai-stocks web --port 8765 --data-dir ./data
 ai-stocks web --synthetic                  # 离线合成行情演示
 ```
 
-页面支持输入股票代码后「查询预测 / 训练并预测 / 评估 / 刷新模型」，展示未来 5 日预测价与涨跌停边界、次日上涨概率、样本外准确率与多数类基线对比、verdict，以及本地 checkpoint 清单与大小。训练/评估任务在后台串行执行并显示状态，不阻塞页面；服务仅限本机使用，请勿对公网暴露。
+页面支持输入股票代码后「查询预测 / 训练并预测 / 评估 / 刷新模型」，包含：
+- **K 线历史与预测叠加**：最近 N 根日 K（红涨绿跌 + 成交量）与未来 5 日预测价（蓝色），含涨跌停边界表；
+- **诚实指标**：次日上涨概率、样本外准确率、多数类基线提升、Brier skill、AUC、p-value 与 verdict；
+- **自选股批量预测**：自选代码保存在浏览器本地，一键批量查询已有 checkpoint 并点击行切换股票；
+- **Walk-forward 滚动样本外对比**：一键对比 `linear / mlp / lstm` 三种网络头的准确率、Rank IC/ICIR 与 verdict；
+- **本地模型清单**：checkpoint 路径与大小。
+
+训练/评估/对比任务在后台串行执行并显示状态，不阻塞页面；服务仅限本机使用，请勿对公网暴露。
+
+桌面模式用 `pywebview` 承载同一个本地页面（可选依赖，不随主依赖安装）：
+
+```bash
+pip install pywebview
+ai-stocks desktop --synthetic        # 打开原生窗口，退出时自动关闭内部服务
+```
 
 ## 快速开始
 
@@ -169,7 +183,8 @@ klinefm/     PIT 无穿越日线数据层、PatchTST 主干与评估框架
 
 services.py  程序化服务层：CLI 与本地 Web 共用的结构化训练/评估/预测入口
 web.py       本地 Web 工作台（标准库 HTTP 服务 + 串行任务队列 + static/index.html）
-cli.py       ai-stocks 命令入口（含 web 子命令）
+desktop.py   桌面壳（可选 pywebview，复用同一本地页面）
+cli.py       ai-stocks 命令入口（含 web / desktop 子命令）
 
 evaluation/  横切评估工具（供 predictions 与 services 调用）：方向准确率、Brier、Rank IC/ICIR、校准分箱、verdict 与 walk-forward
 ```
