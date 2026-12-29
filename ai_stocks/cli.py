@@ -272,6 +272,15 @@ def cmd_web(args):
                  synthetic=args.synthetic, seed=args.seed, device=args.device)
 
 
+def cmd_desktop(args):
+    from ai_stocks.desktop import launch_desktop
+    return launch_desktop(
+        host=args.host, port=args.port, data_dir=args.data_dir,
+        synthetic=args.synthetic, seed=args.seed, device=args.device,
+        width=args.width, height=args.height,
+    )
+
+
 def _add_walkforward_args(parser):
     _add_panel_args(parser)
     parser.add_argument("--initial-train", type=int, default=60, help="首折训练序列数")
@@ -396,6 +405,17 @@ def build_parser():
     p_web.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default="auto")
     p_web.add_argument("--synthetic", action="store_true", help="使用确定性合成行情（离线演示）")
     p_web.set_defaults(func=cmd_web)
+
+    p_desktop = sub.add_parser("desktop", help="启动桌面窗口（需 pip install pywebview，复用同一工作台）")
+    p_desktop.add_argument("--host", default="127.0.0.1")
+    p_desktop.add_argument("--port", type=int, default=0, help="内部服务端口（默认自动分配）")
+    p_desktop.add_argument("--data-dir", type=Path, default=Path(DEFAULT_DATA_DIR))
+    p_desktop.add_argument("--seed", type=int, default=42)
+    p_desktop.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default="auto")
+    p_desktop.add_argument("--synthetic", action="store_true", help="使用确定性合成行情（离线演示）")
+    p_desktop.add_argument("--width", type=int, default=1280)
+    p_desktop.add_argument("--height", type=int, default=860)
+    p_desktop.set_defaults(func=cmd_desktop)
 
     return parser
 
