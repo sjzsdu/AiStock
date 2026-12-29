@@ -5,6 +5,7 @@ description = "AI Stocks 是一个强大的工具，旨在利用先进的人工�
 authors = ["sunjuzhong <129019668+sunjuzhong@users.noreply.github.com>"]
 readme = "README.md"
 license = "MIT"
+include = ["ai_stocks/static/*.html"]
 
 [tool.poetry.scripts]
 ai-stocks = "ai_stocks.cli:main"

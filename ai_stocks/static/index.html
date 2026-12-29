@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AiStock 本地工作台</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #182032; --line: #2a3550; --text: #e6ecf8;
+    --muted: #8b9bb8; --accent: #4ea1ff; --up: #f0646a; --down: #2ec27e;
+    --warn: #f5b942; --good: #2ec27e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: .5px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .notice { margin: 16px 0 20px; padding: 10px 14px; border: 1px solid var(--line);
+            border-left: 3px solid var(--warn); border-radius: 6px; background: var(--panel); color: var(--muted); }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+              padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  label { color: var(--muted); font-size: 12px; }
+  input { background: #101828; color: var(--text); border: 1px solid var(--line);
+          border-radius: 6px; padding: 8px 10px; font: inherit; width: 130px; }
+  input:focus { outline: 1px solid var(--accent); }
+  button { background: #22304b; color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 8px 14px; cursor: pointer; font: inherit; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #06101f; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .status { margin: 12px 0; min-height: 22px; color: var(--muted); font-size: 13px; }
+  .status.err { color: var(--up); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .kpi { background: #101828; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+  .kpi .k { color: var(--muted); font-size: 12px; }
+  .kpi .v { font-size: 20px; font-weight: 600; margin-top: 2px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; }
+  .badge.no_edge { background: #4a2b2e; color: #ff9a9e; }
+  .badge.weak_edge { background: #4a4020; color: #ffd76a; }
+  .badge.usable_edge { background: #1c4a36; color: #68e3a8; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .chart { width: 100%; height: 200px; display: block; margin: 6px 0 12px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+  .muted { color: var(--muted); font-size: 12px; }
+  .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; }
+  .empty { color: var(--muted); padding: 8px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>AiStock 本地工作台</h1>
+    <div class="sub" id="meta">连接中…</div>
+  </header>
+
+  <div class="notice">
+    预测仅作研究参考：请以样本外 <b>准确率 / 相对多数类基线提升 / verdict</b> 判断是否有可用信号，
+    不要只看预测价格。无 <code>usable_edge</code> 时模型不具备稳定优势。
+  </div>
+
+  <div class="controls">
+    <label for="symbol">股票代码</label>
+    <input id="symbol" value="601688" maxlength="12" autocomplete="off">
+    <label for="epochs">训练轮数</label>
+    <input id="epochs" type="number" value="10" min="1" max="100" style="width:80px">
+    <button class="primary" id="btn-predict">查询预测</button>
+    <button id="btn-train">训练并预测</button>
+    <button id="btn-evaluate">评估</button>
+    <button id="btn-models">刷新模型</button>
+  </div>
+  <div class="status" id="status">就绪</div>
+
+  <div class="card" id="result-card">
+    <h2>预测结果 <span class="muted" id="result-sub"></span></h2>
+    <div id="result-body" class="empty">尚无结果，点击「查询预测」或「训练并预测」。</div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>样本外评估</h2>
+      <div id="metrics-body" class="empty">等待预测或评估结果。</div>
+    </div>
+    <div class="card">
+      <h2>本地模型 <span class="muted" id="models-summary"></span></h2>
+      <div id="models-body" class="empty">加载中…</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 4) => Number(v).toFixed(d);
+const pct = v => (v * 100).toFixed(2) + '%';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function setStatus(msg, err = false) {
+  $('status').textContent = msg;
+  $('status').classList.toggle('err', err);
+}
+
+function busy(on) {
+  for (const id of ['btn-predict', 'btn-train', 'btn-evaluate', 'btn-models']) $(id).disabled = on;
+}
+
+function renderPrediction(r) {
+  const badge = v => v ? `<span class="badge ${esc(v)}">${esc(v)}</span>` : '—';
+  const dirCls = r.direction === 'up' ? 'up' : 'down';
+  const last = r.last_close;
+  const limit = r.daily_limit_ratio || 0.1;
+  const rows = (r.predicted_prices || []).map((p, i) => {
+    const chg = (p - last) / last;
+    return `<tr><td>T+${i + 1}</td><td>${fmt(p)}</td>
+      <td class="${chg >= 0 ? 'up' : 'down'}">${chg >= 0 ? '+' : ''}${(chg * 100).toFixed(2)}%</td>
+      <td>${fmt(last * (1 - limit), 2)} ~ ${fmt(last * (1 + limit), 2)}</td></tr>`;
+  }).join('');
+
+  const points = [last, ...(r.predicted_prices || [])];
+  const lo = Math.min(...points) * 0.995, hi = Math.max(...points) * 1.005;
+  const span = Math.max(hi - lo, 1e-6);
+  const xy = points.map((p, i) => [40 + i * (620 / Math.max(points.length - 1, 1)), 165 - (p - lo) / span * 130]);
+  const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const dots = xy.map(([x, y], i) =>
+    `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i ? 4 : 5}" fill="${i ? '#4ea1ff' : '#f5b942'}"/>
+     <text x="${x.toFixed(1)}" y="${(y - 10).toFixed(1)}" fill="#8b9bb8" font-size="11" text-anchor="middle">${fmt(points[i], 2)}</text>`
+  ).join('');
+
+  $('result-sub').textContent = `${r.symbol} · checkpoint: ${r.checkpoint || ''}`;
+  $('result-body').innerHTML = `
+    <svg class="chart" viewBox="0 0 700 200" preserveAspectRatio="none">
+      <line x1="40" y1="165" x2="660" y2="165" stroke="#2a3550"/>
+      <path d="${line}" fill="none" stroke="#4ea1ff" stroke-width="2"/>
+      ${dots}
+    </svg>
+    <div class="kpis">
+      <div class="kpi"><div class="k">最新收盘价</div><div class="v">${fmt(last)}</div></div>
+      <div class="kpi"><div class="k">次日上涨概率</div><div class="v">${r.up_probability != null ? pct(r.up_probability) : '—'}</div></div>
+      <div class="kpi"><div class="k">次日方向</div><div class="v ${dirCls}">${esc(r.direction || '—')}</div></div>
+      <div class="kpi"><div class="k">样本外准确率</div><div class="v">${r.direction_accuracy != null ? pct(r.direction_accuracy) : '—'}</div></div>
+      <div class="kpi"><div class="k">相对基线提升</div><div class="v">${r.direction_accuracy_gain_pp != null ? (r.direction_accuracy_gain_pp >= 0 ? '+' : '') + fmt(r.direction_accuracy_gain_pp, 2) + 'pp' : '—'}</div></div>
+      <div class="kpi"><div class="k">结论 verdict</div><div class="v">${badge(r.direction_verdict)}</div></div>
+    </div>
+    <div style="margin-top:14px">
+      <table><thead><tr><th>交易日</th><th>预测价</th><th>相对最新价</th><th>单日涨跌停边界</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    </div>`;
+
+  const m = [
+    ['多数类基线准确率', r.direction_baseline_accuracy, pct],
+    ['Brier skill', r.direction_brier_skill, v => fmt(v, 4)],
+    ['AUC', r.direction_auc, v => fmt(v, 4)],
+    ['p-value', r.direction_p_value, v => fmt(v, 4)],
+    ['价格模型测试 MSE', r.test_mse, v => fmt(v, 6)],
+  ].filter(([, v]) => v != null);
+  $('metrics-body').innerHTML = m.length
+    ? `<table><tbody>${m.map(([k, v, f]) => `<tr><td>${k}</td><td>${f(v)}</td></tr>`).join('')}</tbody></table>
+       <div class="muted" style="margin-top:10px">样本外指标来自留出测试集；verdict 判据为相对基线提升 ≥1pp 且统计显著。</div>`
+    : '暂无方向概率模型指标（可用「训练并预测」生成）。';
+}
+
+function renderEvaluate(r) {
+  const p = r.price || {}, d = r.direction || {};
+  $('metrics-body').innerHTML = `
+    <table><tbody>
+      <tr><td>价格模型测试 MSE</td><td>${p.test_mse != null ? fmt(p.test_mse, 6) : '—'}</td></tr>
+      <tr><td>方向准确率</td><td>${d.accuracy != null ? pct(d.accuracy) : '—'}</td></tr>
+      <tr><td>多数类基线</td><td>${d.baseline_accuracy != null ? pct(d.baseline_accuracy) : '—'}</td></tr>
+      <tr><td>相对基线提升</td><td>${d.accuracy_gain_pp != null ? fmt(d.accuracy_gain_pp, 2) + 'pp' : '—'}</td></tr>
+      <tr><td>Brier skill</td><td>${d.brier_skill != null ? fmt(d.brier_skill, 4) : '—'}</td></tr>
+      <tr><td>AUC</td><td>${d.auc != null ? fmt(d.auc, 4) : '—'}</td></tr>
+      <tr><td>verdict</td><td>${d.verdict ? `<span class="badge ${esc(d.verdict)}">${esc(d.verdict)}</span>` : (d.error ? esc(d.error) : '—')}</td></tr>
+    </tbody></table>
+    <div class="muted" style="margin-top:10px">评估只加载已保存 checkpoint，不重新训练。</div>`;
+}
+
+async function refreshModels() {
+  try {
+    const r = await (await fetch('/api/models')).json();
+    $('models-summary').textContent = `${r.count} 个 · ${r.total_kb}K`;
+    $('models-body').innerHTML = r.models.length
+      ? `<table><thead><tr><th>checkpoint</th><th>大小</th></tr></thead><tbody>
+         ${r.models.map(m => `<tr><td class="path">${esc(m.path)}</td><td>${m.size_kb}K</td></tr>`).join('')}
+         </tbody></table>`
+      : '<div class="empty">尚未训练任何模型。</div>';
+  } catch (e) { setStatus('模型列表加载失败: ' + e.message, true); }
+}
+
+async function submit(action) {
+  const symbol = $('symbol').value.trim();
+  const epochs = Math.max(1, Math.min(100, Number($('epochs').value) || 10));
+  busy(true);
+  setStatus(`提交任务 ${action} (${symbol})…`);
+  try {
+    const resp = await fetch('/api/tasks', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, symbol, epochs}),
+    });
+    const job = await resp.json();
+    if (!resp.ok) throw new Error(job.error || resp.status);
+    setStatus(`任务 ${job.task_id} 执行中，请稍候…`);
+    const poll = async () => {
+      const t = await (await fetch('/api/tasks/' + job.task_id)).json();
+      if (t.status === 'queued' || t.status === 'running') {
+        setTimeout(poll, 600);
+        return;
+      }
+      busy(false);
+      if (t.status === 'error') {
+        setStatus('任务失败: ' + t.error, true);
+        return;
+      }
+      setStatus(`完成：${action} (${symbol})`);
+      if (action === 'evaluate') renderEvaluate(t.result);
+      else renderPrediction(t.result);
+      await refreshModels();
+    };
+    poll();
+  } catch (e) {
+    busy(false);
+    setStatus('请求失败: ' + e.message, true);
+  }
+}
+
+$('btn-predict').onclick = () => submit('predict');
+$('btn-train').onclick = () => submit('train');
+$('btn-evaluate').onclick = () => submit('evaluate');
+$('btn-models').onclick = refreshModels;
+
+(async () => {
+  try {
+    const cfg = await (await fetch('/api/config')).json();
+    $('meta').textContent = `data_dir: ${cfg.data_dir}${cfg.synthetic ? ' · 合成行情' : ''}`;
+  } catch (e) { $('meta').textContent = '服务不可用'; }
+  await refreshModels();
+})();
+</script>
+</body>
+</html>

@@ -10,9 +10,8 @@
 import argparse
 from pathlib import Path
 
+from ai_stocks import services
 from ai_stocks.config import DEFAULT_DATA_DIR
-from ai_stocks.handlers import StockHandler
-from ai_stocks.predictions import StockPrediction
 from ai_stocks.utils import set_seed
 
 
@@ -44,37 +43,23 @@ def _add_common_args(parser, with_model_args=True):
                             help="用全部数据训练（不留测试集，不能用于诚实评估）")
 
 
-def _loader_kwargs(args):
-    return {
-        "sequence_length": args.sequence_length,
-        "horizon": args.horizon,
-        "test_ratio": 0.0 if args.fit_all else args.test_ratio,
-        "batch_size": args.batch_size,
-        **({"purge_gap": args.purge_gap} if args.purge_gap is not None else {}),
-    }
-
-
-def _build_prediction(args, epochs=10):
-    set_seed(args.seed)
-    if args.synthetic:
-        from ai_stocks.offline_eval import SyntheticStockData
-        handler = StockHandler(args.symbol, stock_data=SyntheticStockData(
-            args.symbol, n=args.synthetic_rows, seed=args.seed
-        ))
-    else:
-        handler = StockHandler(args.symbol)
-    # 部分 torch CPU oneDNN 构建在 batch=1 LSTM 推理下报 "could not create a primitive"
-    import torch
-    torch.backends.mkldnn.enabled = False
-    return StockPrediction(
-        args.symbol,
-        handler=handler,
-        loader_kwargs=_loader_kwargs(args),
+def _config_from_args(args):
+    return services.ServiceConfig(
         data_dir=args.data_dir,
-        epochs=epochs,
-        device=None if args.device == "auto" else args.device,
-        file=args.checkpoint,
+        checkpoint=args.checkpoint,
+        seed=args.seed,
+        device=args.device,
+        synthetic=args.synthetic,
+        synthetic_rows=args.synthetic_rows,
+        sequence_length=args.sequence_length,
+        horizon=args.horizon,
+        test_ratio=args.test_ratio,
+        purge_gap=args.purge_gap,
+        batch_size=args.batch_size,
         limit_ratio=args.limit_ratio,
+        fit_all=args.fit_all,
+        days=getattr(args, "days", 365),
+        head=getattr(args, "head", "linear"),
     )
 
 
@@ -85,69 +70,37 @@ def _require_checkpoint(prediction, action, train_cmd="train"):
         )
 
 
+def _call_service(fn, *args, **kwargs):
+    """统一把服务层缺少 checkpoint 的异常转成 CLI 的清晰退出信息。"""
+    try:
+        result = fn(*args, **kwargs)
+    except services.CheckpointMissingError as exc:
+        raise SystemExit(str(exc)) from exc
+    _print_kv(result)
+    return result
+
+
 def _print_kv(mapping):
     for key, value in mapping.items():
         print(f"{key}={value}")
 
 
 def cmd_train(args):
-    prediction = _build_prediction(args, epochs=args.epochs)
-    resumed = prediction.trained
-    loss_history = prediction.train(show_loss=args.show_loss)
-    result = {
-        "symbol": args.symbol,
-        "checkpoint": prediction.file,
-        "epochs": args.epochs,
-        "final_train_loss": round(float(loss_history[-1]), 6),
-        "trained_from_existing_checkpoint": resumed,
-    }
-    if not args.fit_all:
-        result["test_mse"] = round(float(prediction.evaluate()), 6)
-    else:
-        result["note"] = "fit-all checkpoint 无留出测试集，不可用于诚实评估"
-    _print_kv(result)
-    return result
+    return _call_service(
+        services.train, args.symbol, _config_from_args(args),
+        epochs=args.epochs, show_loss=args.show_loss,
+    )
 
 
 def cmd_evaluate(args):
-    prediction = _build_prediction(args)
-    _require_checkpoint(prediction, "evaluate")
-    mse = prediction.evaluate()
-    result = {"symbol": args.symbol, "checkpoint": prediction.file, "test_mse": round(float(mse), 6)}
-    _print_kv(result)
-    return result
+    return _call_service(services.evaluate, args.symbol, _config_from_args(args))
 
 
 def cmd_predict(args):
-    prediction = _build_prediction(args, epochs=args.epochs)
-    if not prediction.trained:
-        if args.auto_train:
-            prediction.train()
-        else:
-            _require_checkpoint(prediction, "predict", "train")
-    prediction.predict()
-    result = {
-        "symbol": args.symbol,
-        "checkpoint": prediction.file,
-        "last_close": round(float(prediction.vals[-1]), 4),
-        "predicted_prices": [round(float(v), 4) for v in prediction.predicts],
-        "grow_percent": prediction.grow_percent(),
-    }
-    # 同配置若已有方向概率模型，一并给出次日上涨概率与样本外准确率结论
-    if args.checkpoint is None:
-        direction = _build_direction_prediction(args, epochs=args.epochs)
-        if args.auto_train and not direction.trained:
-            direction.train()
-        if direction.trained:
-            result.update(direction.predict_probability())
-            if direction.loader.test_ratio > 0:
-                metrics = direction.evaluate_metrics()
-                result["direction_accuracy"] = metrics["accuracy"]
-                result["direction_verdict"] = metrics["verdict"]
-    _print_kv(result)
-    if args.show:
-        prediction.show()
-    return result
+    return _call_service(
+        services.predict, args.symbol, _config_from_args(args),
+        auto_train=args.auto_train, epochs=args.epochs, show=args.show,
+    )
 
 
 def cmd_eval(args):
@@ -155,25 +108,6 @@ def cmd_eval(args):
     result = run_offline_eval(seed=args.seed, epochs=args.epochs, data_dir=args.data_dir)
     _print_kv({k: v for k, v in result.items() if k != "checkpoint"})
     return result
-
-
-def _build_direction_prediction(args, epochs=10):
-    set_seed(args.seed)
-    import torch
-    torch.backends.mkldnn.enabled = False
-    if args.synthetic:
-        from ai_stocks.offline_eval import SyntheticStockData
-        handler = StockHandler(args.symbol, stock_data=SyntheticStockData(
-            args.symbol, n=args.synthetic_rows, seed=args.seed
-        ))
-    else:
-        handler = StockHandler(args.symbol, days=getattr(args, "days", 365))
-    from ai_stocks.predictions import StockDirectionPrediction
-    return StockDirectionPrediction(
-        args.symbol, handler=handler, loader_kwargs=_loader_kwargs(args),
-        model_kwargs={"head": getattr(args, "head", "linear")}, data_dir=args.data_dir, epochs=epochs,
-        device=None if args.device == "auto" else args.device, file=args.checkpoint,
-    )
 
 
 def _add_direction_args(parser, with_training=False):
@@ -184,39 +118,18 @@ def _add_direction_args(parser, with_training=False):
         parser.add_argument("--epochs", type=int, default=20)
 
 
-def _direction_result(prediction, with_loss=False):
-    result = prediction.evaluate_metrics()
-    result.pop("calibration_bins", None)
-    if with_loss:
-        result["final_train_loss"] = with_loss
-    _print_kv(result)
-    return result
-
-
 def cmd_direction_train(args):
-    p = _build_direction_prediction(args, epochs=args.epochs)
-    loss_history = p.train()
-    if p.loader.test_ratio == 0:
-        result = {"symbol": args.symbol, "checkpoint": p.file,
-                  "final_train_loss": round(float(loss_history[-1]), 6),
-                  "note": "fit-all 无留出测试集，不可诚实评估"}
-        _print_kv(result)
-        return result
-    return _direction_result(p, with_loss=round(float(loss_history[-1]), 6))
+    return _call_service(
+        services.train_direction, args.symbol, _config_from_args(args), epochs=args.epochs
+    )
 
 
 def cmd_direction_evaluate(args):
-    p = _build_direction_prediction(args)
-    _require_checkpoint(p, "direction-evaluate", "direction-train")
-    return _direction_result(p)
+    return _call_service(services.evaluate_direction, args.symbol, _config_from_args(args))
 
 
 def cmd_direction_predict(args):
-    p = _build_direction_prediction(args)
-    _require_checkpoint(p, "direction-predict", "direction-train")
-    result = p.predict_probability()
-    _print_kv(result)
-    return result
+    return _call_service(services.predict_direction, args.symbol, _config_from_args(args))
 
 
 def _add_panel_args(parser, with_training=False):
@@ -346,16 +259,17 @@ def cmd_panel_predict(args):
 
 
 def cmd_models(args):
-    files = sorted(args.data_dir.rglob("*.pth")) if args.data_dir.exists() else []
-    rows = []
-    for path in files:
-        rows.append({"path": str(path), "size_kb": round(path.stat().st_size / 1024, 1)})
-    result = {"count": len(rows), "total_kb": round(sum(r["size_kb"] for r in rows), 1),
-              "models": rows}
-    print(f"count={result['count']} total_kb={result['total_kb']} data_dir={args.data_dir}")
-    for row in rows:
+    result = services.list_models(args.data_dir)
+    print(f"count={result['count']} total_kb={result['total_kb']} data_dir={result['data_dir']}")
+    for row in result["models"]:
         print(f"  {row['path']}  {row['size_kb']}K")
     return result
+
+
+def cmd_web(args):
+    from ai_stocks.web import serve
+    return serve(host=args.host, port=args.port, data_dir=args.data_dir,
+                 synthetic=args.synthetic, seed=args.seed, device=args.device)
 
 
 def _add_walkforward_args(parser):
@@ -473,6 +387,15 @@ def build_parser():
     p_klinefm.add_argument("--val-end", default=None)
     p_klinefm.add_argument("--test-end", default=None)
     p_klinefm.set_defaults(func=cmd_klinefm_stats)
+
+    p_web = sub.add_parser("web", help="启动本地 Web 工作台（默认 http://127.0.0.1:8000）")
+    p_web.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1，勿对公网开放）")
+    p_web.add_argument("--port", type=int, default=8000, help="监听端口（默认 8000）")
+    p_web.add_argument("--data-dir", type=Path, default=Path(DEFAULT_DATA_DIR))
+    p_web.add_argument("--seed", type=int, default=42)
+    p_web.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default="auto")
+    p_web.add_argument("--synthetic", action="store_true", help="使用确定性合成行情（离线演示）")
+    p_web.set_defaults(func=cmd_web)
 
     return parser
 

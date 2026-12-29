@@ -104,6 +104,17 @@ X, y, meta = result["datasets"]["train"]
 dataset = KLineWindowDataset(X, y, result["label_spec"])
 stats = result["stats"]
 ```
+## 本地 Web 工作台
+
+零新增依赖（仅 Python 标准库 `http.server`），与 CLI 共用 `ai_stocks/services.py` 服务层，默认只监听 `127.0.0.1`：
+
+```bash
+ai-stocks web                              # http://127.0.0.1:8000
+ai-stocks web --port 8765 --data-dir ./data
+ai-stocks web --synthetic                  # 离线合成行情演示
+```
+
+页面支持输入股票代码后「查询预测 / 训练并预测 / 评估 / 刷新模型」，展示未来 5 日预测价与涨跌停边界、次日上涨概率、样本外准确率与多数类基线对比、verdict，以及本地 checkpoint 清单与大小。训练/评估任务在后台串行执行并显示状态，不阻塞页面；服务仅限本机使用，请勿对公网暴露。
 
 ## 快速开始
 
@@ -153,10 +164,14 @@ moduls/      纯 nn.Module（LSTMModule / PriceModule / OperateModule / KlineMod
     ↓
 predictions/ 统一训练/评估/预测模板、按 symbol 或 pooled+配置隔离的原子 checkpoint
     ↓
-predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / 概率预测器 / ai-stocks CLI
+predictors/  StockInfo / BaseStocks / StockPredictor / KlinePredictor / 概率预测器
 klinefm/     PIT 无穿越日线数据层、PatchTST 主干与评估框架
 
-evaluation/  横切评估工具（供 predictions 与 CLI 调用）：方向准确率、Brier、Rank IC/ICIR、校准分箱、verdict 与 walk-forward
+services.py  程序化服务层：CLI 与本地 Web 共用的结构化训练/评估/预测入口
+web.py       本地 Web 工作台（标准库 HTTP 服务 + 串行任务队列 + static/index.html）
+cli.py       ai-stocks 命令入口（含 web 子命令）
+
+evaluation/  横切评估工具（供 predictions 与 services 调用）：方向准确率、Brier、Rank IC/ICIR、校准分箱、verdict 与 walk-forward
 ```
 
 两条并行链路：
