@@ -33,7 +33,7 @@ def _run_action(action, options, config):
     symbol = options["symbol"]
     epochs = options["epochs"]
     if action == "predict":
-        return services.predict(symbol, config, auto_train=False, epochs=epochs)
+        return services.predict(symbol, config, auto_train=options.get("auto_train", False), epochs=epochs)
     if action == "train":
         price = services.train(symbol, config, epochs=epochs)
         direction = services.train_direction(symbol, config, epochs=epochs)
@@ -189,6 +189,7 @@ def make_handler(manager, config):
                         return self._send_json({"error": "股票代码不合法"}, status=400)
                 options = {
                     "symbol": symbol, "epochs": epochs, "symbols": symbols,
+                    "auto_train": bool(payload.get("auto_train", False)),
                     "synthetic": bool(payload.get("synthetic", config.synthetic)),
                     "compare": bool(payload.get("compare", True)),
                     "folds": max(1, min(10, int(payload.get("folds", 3)))),
