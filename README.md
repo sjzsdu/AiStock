@@ -17,7 +17,7 @@ pip install "git+https://github.com/sjzsdu/AiStock.git"
 最简用法（股票代码直接跟在命令后，其余参数均有默认值，checkpoint 默认写 `./data/<symbol>/`）：
 
 ```bash
-ai-stocks predict 601688          # 加载已训练模型，输出未来 5 日价格 + 次日上涨概率/准确率结论
+ai-stocks predict 601688          # 真实腾讯行情；输出生产预测、模型对照、次日概率与样本外可信度
 ai-stocks train 601688            # 训练并保存 checkpoint（默认留出 20% 测试集 + purge gap）
 ai-stocks evaluate 601688         # 加载同一 checkpoint 评估（不重训）
 ai-stocks models                  # 列出本地 checkpoint 路径与大小
@@ -34,8 +34,8 @@ ai-stocks predict 601688 --auto-train   # 自动训练价格模型与方向概�
 - `train` 再次运行会**续训**已有 checkpoint；若要从头训练，删除旧 checkpoint 或用 `--checkpoint` 指定新路径。
 - `evaluate` / `predict` 必须与 `train` 使用相同的 loader 配置才能命中同一 checkpoint；也可用 `train` 输出的 `checkpoint=` 路径配合 `--checkpoint` 直接指定。
 - `train --fit-all` 用全部数据训练（不留测试集，无法诚实评估），之后可用 `predict --fit-all --checkpoint <path>` 预测。
-- `--synthetic` 使用确定性合成行情（无需外网数据，默认 400 行，可用 `--synthetic-rows` 调整），便于离线冒烟：`ai-stocks train --synthetic --data-dir ./data --epochs 2 && ai-stocks predict --synthetic --data-dir ./data`。
-- `ai-stocks eval` 是一键可复现的离线评估（合成数据：训练 → 评估 → 预测），适合快速验证环境，不是实盘模型训练入口。
+- `--synthetic` **仅用于离线测试/冒烟**（确定性合成行情，不访问外网）；默认训练、评估、预测、Web 全部使用真实腾讯前复权日 K，不会回退到合成数据。离线冒烟：`ai-stocks train --synthetic --data-dir ./data --epochs 2 && ai-stocks predict --synthetic --data-dir ./data`。
+- `ai-stocks eval` 是一键可复现的离线评估（合成数据：训练 → 评估 → 预测），仅用于验证环境与无泄漏，不是实盘模型训练入口。
 
 ### 横截面池化模型（推荐用于选股）
 
@@ -77,6 +77,22 @@ ai-stocks direction-evaluate 601688 --data-dir ./data
 ai-stocks direction-predict 601688 --data-dir ./data
 ```
 
+### 单股严格滚动样本外回测（真实行情）
+
+只有约 640 根日 K 时，最容易犯的错误是用训练集/留出集指标冒充预测能力。`single-walkforward` 用扩展窗口逐折重训，每折只用起点前数据拟合标准化与模型，训练/测试之间留 `horizon` 天 purge gap，并同时跑随机游走、历史均值、多数类基线、逻辑回归、HGB 与和生产一致的 LSTM：
+
+```bash
+ai-stocks single-walkforward 601688 --data-dir ./data --epochs 40
+# 更快：跳过 LSTM，只跑线性/树模型
+ai-stocks single-walkforward 601688 --data-dir ./data --no-lstm
+```
+
+输出（并缓存到 `data/<symbol>/walkforward.json`）：
+- 方向任务：样本外准确率、多数类基线、提升 pp、Brier skill、AUC、单侧 p-value 与 `verdict`；
+- 价格任务：未来 horizon 日累计收益还原成价格的 MAE/RMSE，并与随机游走基线做配对检验；
+- 选中模型的多头/空仓策略年化夏普、最大回撤、累计收益与买入持有对比；
+- 只有方向提升显著且 Brier skill > 0、价格 MAE 显著优于随机游走时，才认为存在可用优势；否则 `verdict=no_edge`，`predict` 的生产预测会退化为随机游走 + 最近 60 日上涨频率，模型输出仅作对照。
+
 `verdict` 判据（全部在样本外计算）：
 - `usable_edge`：方向准确率比多数类基线高 ≥2pp、`p ≤ 0.01`、Brier skill > 0、Rank IC > 0、ICIR ≥ 0.3 且 IC t 统计量 ≥ 1.96（单股方向模型不要求 IC）；
 - `weak_edge`：提升 ≥1pp、`p ≤ 0.05`、Brier skill > 0、Rank IC > 0、ICIR ≥ 0.2 且 IC t 统计量 ≥ 1.96（单股方向模型不要求 IC）；
@@ -111,14 +127,14 @@ stats = result["stats"]
 ```bash
 ai-stocks web                              # http://127.0.0.1:8000
 ai-stocks web --port 8765 --data-dir ./data
-ai-stocks web --synthetic                  # 离线合成行情演示
+ai-stocks web --synthetic                  # 仅离线测试用的合成行情演示
 ```
 
 页面以「输入股票代码 → 点『预测』」为唯一主流程：打开即展示默认股票的未来 5 日预测价（明天 / 2 天后…）、最新收盘价、次日上涨概率和大白话结论（含样本外准确率与可信度）；首次查询某只股票会自动训练模型，无需手动点训练。其余功能收在底部「高级功能」折叠区，包含：
 - **K 线历史与预测叠加**：最近 N 根日 K（红涨绿跌 + 成交量）与未来 5 日预测价（蓝色），含涨跌停边界表；
 - **诚实指标**：次日上涨概率、样本外准确率、多数类基线提升、Brier skill、AUC、p-value 与 verdict；
 - **自选股批量预测**：自选代码保存在浏览器本地，一键批量查询已有 checkpoint 并点击行切换股票；
-- **Walk-forward 滚动样本外对比**：一键对比 `linear / mlp / lstm` 三种网络头的准确率、Rank IC/ICIR 与 verdict；
+- **单股严格滚动样本外回测**：一键跑随机游走/多数类基线、逻辑回归、HGB 与 LSTM，展示方向准确率、Brier skill、AUC、价格 MAE 与策略夏普；
 - **本地模型清单**：checkpoint 路径与大小。
 
 训练/评估/对比任务在后台串行执行并显示状态，不阻塞页面；服务仅限本机使用，请勿对公网暴露。

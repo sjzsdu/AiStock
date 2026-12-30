@@ -220,6 +220,7 @@ function renderPrediction(r) {
     : '暂无预测价格';
   if (r.up_probability != null) text += `，次日上涨概率 <strong>${pct(r.up_probability)}</strong>`;
   text += '。';
+  if (r.probability_note) text += ` ${esc(r.probability_note)}。`;
   if (r.forecast_method) {
     text += r.forecast_method === 'random_walk'
       ? ' 样本外回测显示随机游走最优，生产预测按最新收盘持平；模型路径仅作对照。'
@@ -247,6 +248,8 @@ function renderPrediction(r) {
     ['模型路径（未采纳时对照）', r.model_predicted_prices ?
       r.model_predicted_prices.map(x => fmt(x, 2)).join(' / ') : null, esc],
     ['方向模型 / 结论', r.direction_model ? `${r.direction_model} / ${r.direction_verdict}` : null, esc],
+    ['模型方向概率（未采纳时对照）', r.model_up_probability, pct],
+    ['生产上涨概率', r.up_probability, pct],
     ['样本外方向准确率', r.direction_accuracy, pct],
     ['多数类基线准确率', r.direction_baseline_accuracy, pct],
     ['Brier skill', r.direction_brier_skill, v => fmt(v, 4)],

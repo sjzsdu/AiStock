@@ -173,7 +173,6 @@ def _attach_credibility(result, symbol, config):
     direction = report["direction"]
     price = report["price"]
     dir_metrics = direction["models"][direction["selected"]]
-    base_metrics = direction["models"]["majority"]
     result.update({
         "credibility": report["credibility"],
         "backtest": {
@@ -184,7 +183,7 @@ def _attach_credibility(result, symbol, config):
             "n_folds": report["config"]["n_folds"],
             "direction_model": direction["selected"],
             "direction_accuracy": dir_metrics["accuracy"],
-            "direction_baseline_accuracy": base_metrics["accuracy"],
+            "direction_baseline_accuracy": dir_metrics["baseline_accuracy"],
             "direction_accuracy_gain_pp": dir_metrics["accuracy_gain_pp"],
             "direction_brier_skill": dir_metrics["brier_skill"],
             "direction_auc": dir_metrics["auc"],
@@ -199,7 +198,7 @@ def _attach_credibility(result, symbol, config):
     })
     # 方向：滚动的样本外结论优先于留出集指标
     result["direction_accuracy"] = dir_metrics["accuracy"]
-    result["direction_baseline_accuracy"] = base_metrics["accuracy"]
+    result["direction_baseline_accuracy"] = dir_metrics["baseline_accuracy"]
     result["direction_accuracy_gain_pp"] = dir_metrics["accuracy_gain_pp"]
     result["direction_brier_skill"] = dir_metrics["brier_skill"]
     result["direction_auc"] = dir_metrics["auc"]

@@ -335,7 +335,7 @@ def cmd_single_walkforward(args):
         "n_folds": result["config"]["n_folds"],
         "direction_model": direction["selected"],
         "direction_accuracy": selected_dir["accuracy"],
-        "direction_baseline_accuracy": direction["models"]["majority"]["accuracy"],
+        "direction_baseline_accuracy": selected_dir["baseline_accuracy"],
         "direction_gain_pp": selected_dir["accuracy_gain_pp"],
         "direction_brier_skill": selected_dir["brier_skill"],
         "direction_auc": selected_dir["auc"],
