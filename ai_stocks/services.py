@@ -53,7 +53,8 @@ def _handler(symbol, config, days=None):
         return StockHandler(symbol, stock_data=SyntheticStockData(
             symbol, n=config.synthetic_rows, seed=config.seed
         ))
-    return StockHandler(symbol, days=days) if days else StockHandler(symbol)
+    from ai_stocks.panel_data import TencentStockData
+    return StockHandler(symbol, stock_data=TencentStockData(symbol, days=days or 365 * 10))
 
 
 def build_stock_prediction(symbol, config=None, epochs=10):

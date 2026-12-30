@@ -1,7 +1,52 @@
 """面板数据来源：真实行情适配器（惰性导入）与确定性合成数据提供器。"""
 
+import json
+from urllib.request import Request, urlopen
+
 import numpy as np
 import pandas as pd
+
+
+class TencentStockData:
+    """腾讯行情（gtimg 前复权日 K）适配器，输出与 china_stock_data.StockData.kline 同构的 DataFrame。"""
+
+    source = "tencent"
+    endpoint = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+    max_rows = 640
+
+    def __init__(self, symbol, days=365 * 10, timeout=20):
+        self.symbol = str(symbol).strip()
+        self.key = self._prefix(self.symbol) + self.symbol
+        rows = self._fetch(min(max(int(days), 60), self.max_rows), timeout)
+        if not rows:
+            raise RuntimeError(f"腾讯行情未返回 {self.symbol} 的日 K 数据")
+        frame = pd.DataFrame([row[:6] for row in rows],
+                             columns=["日期", "开盘", "收盘", "最高", "最低", "成交量"])
+        cols = ["开盘", "收盘", "最高", "最低", "成交量"]
+        frame[cols] = frame[cols].astype(float)
+        prev_close = frame["收盘"].shift(1)
+        frame["振幅"] = (frame["最高"] - frame["最低"]) / prev_close * 100
+        frame["涨跌幅"] = (frame["收盘"] - prev_close) / prev_close * 100
+        frame.insert(1, "股票代码", self.symbol)
+        self.kline = frame
+
+    @staticmethod
+    def _prefix(symbol):
+        head = symbol[:1]
+        if head in ("5", "6", "9"):
+            return "sh"
+        if head in ("4", "8"):
+            return "bj"
+        return "sz"
+
+    def _fetch(self, count, timeout):
+        url = f"{self.endpoint}?param={self.key},day,,,{count},qfq"
+        req = Request(url, headers={"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"})
+        payload = json.loads(urlopen(req, timeout=timeout).read().decode("utf-8"))
+        if payload.get("code") != 0:
+            raise RuntimeError(f"腾讯行情返回错误: {payload.get('msg') or payload.get('code')}")
+        data = payload.get("data", {}).get(self.key, {})
+        return data.get("qfqday") or data.get("day") or []
 
 
 class ChinaStockPanelProvider:
@@ -23,8 +68,9 @@ class ChinaStockPanelProvider:
 class SyntheticPanelProvider:
     """确定性合成多股面板：市场因子 + 弱动量个体因子，用于离线测试与冒烟。"""
 
-    def __init__(self, n_symbols=20, n_days=400, seed=42):
-        self.dates = pd.bdate_range("2020-01-01", periods=n_days).strftime("%Y-%m-%d")
+    def __init__(self, n_symbols=20, n_days=400, seed=42, end=None):
+        end = pd.Timestamp(end) if end is not None else pd.Timestamp.today().normalize()
+        self.dates = pd.bdate_range(end=end, periods=n_days).strftime("%Y-%m-%d")
         self.symbols = [f"{600000 + i:06d}" for i in range(n_symbols)]
         rng = np.random.default_rng(seed)
         market_ret = rng.normal(0.0003, 0.008, n_days)

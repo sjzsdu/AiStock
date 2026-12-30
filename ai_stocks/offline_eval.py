@@ -22,9 +22,12 @@ SYMBOL = "601688"
 class SyntheticStockData:
     """确定性合成 OHLCV，不访问外部行情数据源。"""
 
-    def __init__(self, symbol=SYMBOL, n=160, seed=0):
+    source = "synthetic"
+
+    def __init__(self, symbol=SYMBOL, n=160, seed=0, end=None):
         rng = np.random.default_rng(seed)
-        dates = pd.bdate_range("2020-01-01", periods=n).strftime("%Y-%m-%d")
+        end = pd.Timestamp(end) if end is not None else pd.Timestamp.today().normalize()
+        dates = pd.bdate_range(end=end, periods=n).strftime("%Y-%m-%d")
         close = np.clip(10 + np.cumsum(rng.normal(0, 0.2, n)), 5, 20)
         open_ = close + rng.normal(0, 0.05, n)
         high = np.maximum(open_, close) + rng.uniform(0, 0.2, n)

@@ -23,12 +23,14 @@ def fit_handler_normalization(handler, sequence_length, horizon, test_ratio, pur
 
 class BaseDataloader:
     def __init__(self, data, feature_cols, label_cols, sequence_length=30, horizon=1,
-                 batch_size=32, test_ratio=0.1, purge_gap=None, num_workers=0, scale_labels=True):
+                 batch_size=32, test_ratio=0.1, purge_gap=None, num_workers=0, scale_labels=True,
+                 source=None):
         if not feature_cols or not label_cols:
             raise ValueError("feature_cols and label_cols are required")
         self.data = data.reset_index(drop=True)
         self.feature_cols = list(feature_cols)
         self.label_cols = list(label_cols)
+        self.source = source
         self.sequence_length = sequence_length
         self.horizon = horizon
         self.batch_size = batch_size
@@ -116,5 +118,6 @@ class BaseDataloader:
             "horizon": self.horizon,
             "test_ratio": self.test_ratio,
             "purge_gap": self.purge_gap,
+            "source": self.source,
         }
         return generate_short_md5(json.dumps(spec, sort_keys=True, ensure_ascii=False))

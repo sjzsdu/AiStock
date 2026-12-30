@@ -20,7 +20,8 @@ class StockDataloader(BaseDataloader):
         data = relative_features(origin.set_index("日期"))[self.feature_cols].reset_index(drop=True)
         self.close = origin["收盘"].astype(float).reset_index(drop=True)
         self.last_close = float(self.close.iloc[-1])
-        super().__init__(data, self.feature_cols, ["ret_1"], scale_labels=False, **kwargs)
+        super().__init__(data, self.feature_cols, ["ret_1"], scale_labels=False,
+                         source=getattr(self.data_handler, "source", None), **kwargs)
 
     def _create_sequences(self, data):
         n = len(data) - self.sequence_length - self.horizon + 1

@@ -16,6 +16,8 @@ class BaseStockHandler(ABC):
         self.symbol = symbol
         self.train_ratio = train_ratio
         self.stock_data = stock_data if stock_data is not None else self._load_stock_data(symbol, days)
+        # 数据来源标识：参与 checkpoint key，避免合成行情与真实行情的权重互相覆盖
+        self.source = getattr(self.stock_data, "source", "real")
         self.market_data = market_data
         self.handle_data()
         self.format_data()
