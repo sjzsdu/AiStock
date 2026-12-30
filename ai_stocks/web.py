@@ -56,9 +56,14 @@ def _run_action(action, options, config):
         return {"items": rows}
     if action == "walkforward":
         return services.walkforward(
-            config, symbols=options.get("symbols"), synthetic=options.get("synthetic", True),
+            config, symbols=options.get("symbols"), synthetic=options.get("synthetic", False),
             compare=options.get("compare", True), epochs=epochs,
             folds=options.get("folds", 3), top_k=options.get("top_k", 5),
+        )
+    if action == "single_walkforward":
+        return services.single_walkforward(
+            symbol, config, epochs=options.get("epochs", 30),
+            folds=options.get("folds"), include_torch=True,
         )
     raise ValueError(f"未知 action: {action}")
 
@@ -172,7 +177,8 @@ def make_handler(manager, config):
                     return self._send_json({"error": "请求体为空或过大"}, status=400)
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
                 action = payload.get("action", "predict")
-                if action not in ("predict", "train", "evaluate", "watchlist", "walkforward"):
+                if action not in ("predict", "train", "evaluate", "watchlist", "walkforward",
+                                  "single_walkforward"):
                     return self._send_json({"error": f"未知 action: {action}"}, status=400)
                 symbol = str(payload.get("symbol", "601688")).strip()
                 if not SYMBOL_RE.match(symbol):

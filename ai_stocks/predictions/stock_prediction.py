@@ -25,8 +25,12 @@ class StockPrediction(BasePrediction):
         _model_kwargs = {
             "input_size": loader.feature_length(),
             "output_size": loader.horizon,
+            # 单股样本有限（约 600 根日 K），用小网络 + dropout 控制过拟合
+            "hidden_size": 48,
+            "num_layers": 1,
+            "dropout": 0.2,
         } | model_kwargs
-        _opt_kwargs = {"lr": 0.01, "weight_decay": 1e-5} | opt_kwargs
+        _opt_kwargs = {"lr": 0.005, "weight_decay": 1e-3} | opt_kwargs
         _sch_kwargs = {"patience": 5, "factor": 0.2} | sch_kwargs
 
         model = PriceModule(**_model_kwargs)

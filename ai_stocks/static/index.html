@@ -121,9 +121,9 @@
       <div id="watch-chips"></div>
       <div id="watch-body" class="empty">加入代码并点击「批量查询」。</div>
 
-      <div class="sec-title">Walk-forward 模型对比（linear / mlp / lstm）</div>
-      <div class="row"><button id="btn-walkforward">运行对比</button></div>
-      <div id="wf-body" class="empty">每折只用起点前数据训练与标准化。</div>
+      <div class="sec-title">单股滚动样本外回测（随机游走 / 多数类基线 + 线性/树/LSTM）</div>
+      <div class="row"><button id="btn-walkforward">运行回测</button></div>
+      <div id="wf-body" class="empty">每折只用起点前数据训练与标准化，训练/测试间留 purge gap。</div>
 
       <div class="sec-title">本地模型</div>
       <div id="models-summary" class="muted"></div>
@@ -216,15 +216,23 @@ function renderPrediction(r) {
   const first = (r.predicted_prices || [])[0];
   const firstChg = first != null ? (first - last) / last : null;
   let text = first != null
-    ? `预测明天收盘约 <strong>${fmt(first, 2)} 元</strong>（较最新 ${firstChg >= 0 ? '+' : ''}${(firstChg * 100).toFixed(2)}%）`
+    ? `生产预测明天收盘约 <strong>${fmt(first, 2)} 元</strong>（较最新 ${firstChg >= 0 ? '+' : ''}${(firstChg * 100).toFixed(2)}%）`
     : '暂无预测价格';
   if (r.up_probability != null) text += `，次日上涨概率 <strong>${pct(r.up_probability)}</strong>`;
   text += '。';
+  if (r.forecast_method) {
+    text += r.forecast_method === 'random_walk'
+      ? ' 样本外回测显示随机游走最优，生产预测按最新收盘持平；模型路径仅作对照。'
+      : ` 生产价格预测采用 ${esc(r.forecast_method)}。`;
+  }
   if (r.direction_accuracy != null) {
     const gain = r.direction_accuracy_gain_pp;
-    text += ` 该模型样本外方向准确率 ${pct(r.direction_accuracy)}，多数类基线 ${pct(r.direction_baseline_accuracy)}`;
+    text += ` 方向模型样本外准确率 ${pct(r.direction_accuracy)}，多数类基线 ${pct(r.direction_baseline_accuracy)}`;
     text += gain != null ? `（提升 ${gain >= 0 ? '+' : ''}${fmt(gain, 2)} 个百分点）` : '';
     text += `，结论：<strong>${VERDICT_TEXT[v] || esc(v)}</strong>。`;
+  }
+  if (r.prediction_interval_80) {
+    text += ` 未来区间（80%）：<strong>${fmt(r.prediction_interval_80[0], 2)} ~ ${fmt(r.prediction_interval_80[1], 2)} 元</strong>。`;
   }
   $('summary').innerHTML = text;
 
@@ -235,11 +243,22 @@ function renderPrediction(r) {
       <td>${fmt(last * (1 - limit), 2)} ~ ${fmt(last * (1 + limit), 2)}</td></tr>`;
   }).join('');
   const metrics = [
+    ['生产预测方法', r.forecast_method, esc],
+    ['模型路径（未采纳时对照）', r.model_predicted_prices ?
+      r.model_predicted_prices.map(x => fmt(x, 2)).join(' / ') : null, esc],
+    ['方向模型 / 结论', r.direction_model ? `${r.direction_model} / ${r.direction_verdict}` : null, esc],
+    ['样本外方向准确率', r.direction_accuracy, pct],
     ['多数类基线准确率', r.direction_baseline_accuracy, pct],
     ['Brier skill', r.direction_brier_skill, v => fmt(v, 4)],
     ['AUC', r.direction_auc, v => fmt(v, 4)],
     ['p-value', r.direction_p_value, v => fmt(v, 4)],
-    ['价格模型测试 MSE', r.test_mse, v => fmt(v, 6)],
+    ['样本外价格 MAE', r.backtest ? r.backtest.price_mae : null, v => fmt(v, 6)],
+    ['随机游走价格 MAE', r.backtest ? r.backtest.random_walk_mae : null, v => fmt(v, 6)],
+    ['回测样本 / 折数', r.backtest ?
+      `${r.backtest.oos_samples} 天 / ${r.backtest.n_folds} 折` : null, esc],
+    ['80% 区间', r.prediction_interval_80 ?
+      `${fmt(r.prediction_interval_80[0], 2)} ~ ${fmt(r.prediction_interval_80[1], 2)}` : null, esc],
+    ['价格模型测试 MSE（留出集）', r.test_mse, v => fmt(v, 6)],
   ].filter(([, v]) => v != null);
   $('details-body').innerHTML = `
     <table><thead><tr><th>交易日</th><th>预测价（精确）</th><th>相对最新价</th><th>单日涨跌停边界</th></tr></thead>
@@ -261,24 +280,33 @@ function renderEvaluate(r) {
   </tbody></table>`;
 }
 
-function renderWalkforward(r) {
-  const heads = r.results || {};
-  const names = {linear: 'Linear', mlp: 'MLP', lstm: 'LSTM'};
-  const rows = Object.entries(heads).map(([head, m]) => {
+function renderSingleWalkforward(r) {
+  const dirs = (r.direction && r.direction.models) || {};
+  const prices = (r.price && r.price.models) || {};
+  const dirRows = Object.entries(dirs).map(([name, m]) => {
     const badge = m.verdict ? VERDICT_TEXT[m.verdict] || esc(m.verdict) : '—';
-    return `<tr><td>${names[head] || esc(head)}</td>
-      <td>${fmt(m.accuracy, 4)}</td><td>${fmt(m.baseline_accuracy, 4)}</td>
+    return `<tr><td>${esc(name)}</td><td>${fmt(m.accuracy, 4)}</td>
+      <td>${fmt(m.baseline_accuracy, 4)}</td>
       <td>${m.accuracy_gain_pp >= 0 ? '+' : ''}${fmt(m.accuracy_gain_pp, 2)}pp</td>
       <td>${fmt(m.brier_skill, 4)}</td><td>${fmt(m.auc, 4)}</td>
-      <td>${fmt(m.mean_rank_ic, 4)}</td><td>${fmt(m.icir, 4)}</td><td>${badge}</td></tr>`;
+      <td>${fmt(m.p_value, 4)}</td><td>${badge}</td></tr>`;
   }).join('');
-  const first = Object.values(heads)[0] || {};
-  const reasons = (first.verdict_reasons || []).map(esc).join('；');
+  const priceRows = Object.entries(prices).map(([name, m]) =>
+    `<tr><td>${esc(name)}</td><td>${fmt(m.mae, 6)}</td><td>${fmt(m.rmse, 6)}</td>
+     <td>${fmt(m.direction_accuracy, 4)}</td></tr>`).join('');
+  const reasons = ((r.direction && r.direction.reasons) || []).concat((r.price && r.price.reasons) || []);
   $('wf-body').innerHTML = `
-    <div class="muted" style="margin-bottom:8px">${r.synthetic ? '确定性合成面板' : '真实行情面板'} · ${r.n_symbols} 只股票 · ${first.n_folds || '—'} 折</div>
-    <table><thead><tr><th>网络头</th><th>准确率</th><th>基线</th><th>提升</th><th>Brier skill</th><th>AUC</th><th>Rank IC</th><th>ICIR</th><th>verdict</th></tr></thead>
-    <tbody>${rows}</tbody></table>
-    ${reasons ? `<div class="muted" style="margin-top:10px">判据说明：${reasons}</div>` : ''}`;
+    <div class="muted" style="margin-bottom:8px">真实行情 · ${esc(r.data.oos_start)} ~ ${esc(r.data.oos_end)} ·
+      样本外 ${r.data.oos_samples} 天 · ${r.config.n_folds} 折 · horizon ${r.config.horizon} 日</div>
+    <table><thead><tr><th>方向模型</th><th>准确率</th><th>多数类基线</th><th>提升</th><th>Brier skill</th><th>AUC</th><th>p-value</th><th>verdict</th></tr></thead>
+    <tbody>${dirRows}</tbody></table>
+    <div class="muted" style="margin-top:6px">方向选择：<strong>${esc(r.direction.selected)}</strong>；
+      价格选择：<strong>${esc(r.price.selected)}</strong>；整体可信度：<strong>${VERDICT_TEXT[r.credibility] || esc(r.credibility)}</strong></div>
+    <table style="margin-top:10px"><thead><tr><th>价格模型</th><th>MAE</th><th>RMSE</th><th>方向准确率</th></tr></thead>
+    <tbody>${priceRows}</tbody></table>
+    <div class="muted" style="margin-top:8px">持有策略（按选中方向模型）：年化夏普 ${fmt(r.strategy.annualized_sharpe, 3)}，
+      最大回撤 ${pct(r.strategy.max_drawdown)}，累计 ${pct(r.strategy.total_return)}，买入持有 ${pct(r.strategy.buy_hold_return)}。</div>
+    ${reasons.length ? `<div class="muted" style="margin-top:8px">未达标原因：${reasons.map(esc).join('；')}</div>` : ''}`;
 }
 
 let watchlist = [];
@@ -385,9 +413,9 @@ $('btn-watch').onclick = () => {
   submit({action: 'watchlist', symbol: watchlist[0], symbols: watchlist}, renderWatchlist, '正在批量查询自选股…');
 };
 $('btn-walkforward').onclick = () => {
-  submit({action: 'walkforward', symbol: $('symbol').value.trim(),
-          epochs: Math.min(12, Math.max(1, Number($('epochs').value) || 6)),
-          folds: 3, compare: true}, renderWalkforward, '正在运行滚动样本外对比…');
+  submit({action: 'single_walkforward', symbol: $('symbol').value.trim(),
+          epochs: 30, folds: 6}, renderSingleWalkforward,
+    '正在运行单股滚动样本外回测（含 LSTM，可能需要一两分钟）…');
 };
 
 (async () => {

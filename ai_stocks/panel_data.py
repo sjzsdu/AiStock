@@ -8,16 +8,22 @@ import pandas as pd
 
 
 class TencentStockData:
-    """腾讯行情（gtimg 前复权日 K）适配器，输出与 china_stock_data.StockData.kline 同构的 DataFrame。"""
+    """腾讯行情（gtimg 前复权日 K）适配器，输出与 china_stock_data.StockData.kline 同构的 DataFrame。
+
+    with_benchmark=True 时额外拉取上证综指（sh000001）收盘价，供市场相对特征使用；
+    基准拉取失败不伪造数据，benchmark_close 保持 None，市场特征按中性 0 处理。
+    """
 
     source = "tencent"
     endpoint = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
     max_rows = 640
+    benchmark_key = "sh000001"
 
-    def __init__(self, symbol, days=365 * 10, timeout=20):
+    def __init__(self, symbol, days=365 * 10, timeout=20, with_benchmark=False):
         self.symbol = str(symbol).strip()
         self.key = self._prefix(self.symbol) + self.symbol
-        rows = self._fetch(min(max(int(days), 60), self.max_rows), timeout)
+        count = min(max(int(days), 60), self.max_rows)
+        rows = self._fetch(self.key, count, timeout)
         if not rows:
             raise RuntimeError(f"腾讯行情未返回 {self.symbol} 的日 K 数据")
         frame = pd.DataFrame([row[:6] for row in rows],
@@ -29,6 +35,19 @@ class TencentStockData:
         frame["涨跌幅"] = (frame["收盘"] - prev_close) / prev_close * 100
         frame.insert(1, "股票代码", self.symbol)
         self.kline = frame
+        self.benchmark_close = None
+        if with_benchmark:
+            try:
+                bench_rows = self._fetch(self.benchmark_key, count, timeout)
+                if bench_rows:
+                    bench = pd.DataFrame(
+                        [row[:2] for row in bench_rows], columns=["日期", "收盘"]
+                    )
+                    bench["日期"] = pd.to_datetime(bench["日期"]).dt.strftime("%Y-%m-%d")
+                    self.benchmark_close = bench.set_index("日期")["收盘"].astype(float)
+            except Exception:
+                # 基准不可用不影响个股预测，只是市场相对特征退化为 0
+                self.benchmark_close = None
 
     @staticmethod
     def _prefix(symbol):
@@ -39,13 +58,13 @@ class TencentStockData:
             return "bj"
         return "sz"
 
-    def _fetch(self, count, timeout):
-        url = f"{self.endpoint}?param={self.key},day,,,{count},qfq"
+    def _fetch(self, key, count, timeout):
+        url = f"{self.endpoint}?param={key},day,,,{count},qfq"
         req = Request(url, headers={"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"})
         payload = json.loads(urlopen(req, timeout=timeout).read().decode("utf-8"))
         if payload.get("code") != 0:
             raise RuntimeError(f"腾讯行情返回错误: {payload.get('msg') or payload.get('code')}")
-        data = payload.get("data", {}).get(self.key, {})
+        data = payload.get("data", {}).get(key, {})
         return data.get("qfqday") or data.get("day") or []
 
 

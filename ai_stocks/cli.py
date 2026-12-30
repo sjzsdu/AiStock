@@ -161,12 +161,16 @@ def _add_panel_args(parser, with_training=False):
 def _build_panel(args):
     from ai_stocks.datas.panel import build_panel
     from ai_stocks.panel_data import ChinaStockPanelProvider, SyntheticPanelProvider
-    if args.synthetic or not args.symbols:
+    if args.synthetic:
         provider = SyntheticPanelProvider(
             n_symbols=args.synthetic_symbols, n_days=args.synthetic_days, seed=args.seed
         )
         symbols = provider.symbols
     else:
+        if not args.symbols:
+            raise SystemExit(
+                "真实行情面板需要 --symbols（逗号分隔）；离线演示请显式加 --synthetic"
+            )
         provider = ChinaStockPanelProvider(days=args.days)
         symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
     return build_panel(symbols, provider.symbol_frame, provider.benchmark_frame, horizon=args.horizon)
@@ -314,6 +318,39 @@ def cmd_panel_walkforward(args):
     return results
 
 
+def cmd_single_walkforward(args):
+    config = _config_from_args(args)
+    result = services.single_walkforward(
+        args.symbol, config, horizon=args.horizon,
+        initial_train=args.initial_train, fold_dates=args.fold_dates,
+        epochs=args.epochs, folds=args.folds, include_torch=not args.no_lstm,
+    )
+    direction, price = result["direction"], result["price"]
+    selected_dir = direction["models"][direction["selected"]]
+    selected_price = price["models"][price["selected"]]
+    summary = {
+        "symbol": result["symbol"],
+        "asof": result["asof"],
+        "oos_samples": result["data"]["oos_samples"],
+        "n_folds": result["config"]["n_folds"],
+        "direction_model": direction["selected"],
+        "direction_accuracy": selected_dir["accuracy"],
+        "direction_baseline_accuracy": direction["models"]["majority"]["accuracy"],
+        "direction_gain_pp": selected_dir["accuracy_gain_pp"],
+        "direction_brier_skill": selected_dir["brier_skill"],
+        "direction_auc": selected_dir["auc"],
+        "direction_p_value": selected_dir["p_value"],
+        "direction_verdict": direction["verdict"],
+        "price_model": price["selected"],
+        "price_mae": selected_price["mae"],
+        "random_walk_mae": price["models"]["random_walk"]["mae"],
+        "strategy_annualized_sharpe": result["strategy"]["annualized_sharpe"],
+        "report": result["report_path"],
+    }
+    _print_kv(summary)
+    return result
+
+
 def cmd_klinefm_stats(args):
     from ai_stocks.klinefm.data import main as klinefm_stats
 
@@ -375,6 +412,18 @@ def build_parser():
     p_wf = sub.add_parser("panel-walkforward", help="滚动样本外评估：准确率、Brier、Rank IC/ICIR 与 verdict")
     _add_walkforward_args(p_wf)
     p_wf.set_defaults(func=cmd_panel_walkforward)
+
+    p_swf = sub.add_parser(
+        "single-walkforward",
+        help="单股严格滚动样本外回测：随机游走/多数类基线 + 线性/树/LSTM",
+    )
+    _add_common_args(p_swf)
+    p_swf.add_argument("--epochs", type=int, default=30, help="每折 LSTM 最大训练轮数（默认 30）")
+    p_swf.add_argument("--initial-train", type=int, default=250, help="首折训练特征行数（默认 250）")
+    p_swf.add_argument("--fold-dates", type=int, default=21, help="每折测试交易日数（默认 21）")
+    p_swf.add_argument("--folds", type=int, default=None, help="最多评估折数（默认全部）")
+    p_swf.add_argument("--no-lstm", action="store_true", help="跳过 LSTM，仅跑线性/树模型（更快）")
+    p_swf.set_defaults(func=cmd_single_walkforward)
 
     p_dir_train = sub.add_parser("direction-train", help="训练单股次日方向概率模型并评估")
     _add_direction_args(p_dir_train, with_training=True)
